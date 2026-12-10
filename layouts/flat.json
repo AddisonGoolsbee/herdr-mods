@@ -180,9 +180,12 @@
     "color": "border"
   },
   "titlebar": "none",
-  "toast": "toast-quiet",
   "traffic_lights": [
     12,
     16
-  ]
+  ],
+  "link_handlers": [
+    "file-opener"
+  ],
+  "toast": "toast-quiet"
 }
