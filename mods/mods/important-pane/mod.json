@@ -1,5 +1,0 @@
-{
-  "place": "none",
-  "title": "Toggle important pane",
-  "overlay": { "kind": "popup", "frame": "none", "width": 2, "height": 2 }
-}
