@@ -1,0 +1,20 @@
+#!/bin/sh
+# In Herdr terminals, runs Claude Code through osc8-underline: Herdr doesn't underline OSC 8 links itself.
+dir=$(cd "$(dirname "$0")" && pwd)
+real=
+IFS=:
+for d in $PATH; do
+  if [ "$d" != "$dir" ] && [ -x "$d/claude" ]; then
+    real=$d/claude
+    break
+  fi
+done
+unset IFS
+if [ -z "$real" ]; then
+  echo "claude: not found on PATH outside $dir" >&2
+  exit 127
+fi
+if [ -n "$HC_TERMINAL_ID" ] && [ -t 0 ] && [ -t 1 ] && [ -x "$dir/osc8-underline" ] && [ -x /usr/bin/python3 ]; then
+  exec "$dir/osc8-underline" "$real" "$@"
+fi
+exec "$real" "$@"

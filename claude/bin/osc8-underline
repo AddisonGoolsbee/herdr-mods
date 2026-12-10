@@ -1,0 +1,213 @@
+#!/usr/bin/python3 -IS
+"""Runs a command in a pty and underlines the text of the OSC 8 hyperlinks it prints."""
+import fcntl
+import os
+import pty
+import re
+import select
+import signal
+import sys
+import termios
+import time
+import tty
+
+UNDERLINE, NO_UNDERLINE = b"\x1b[4m", b"\x1b[24m"
+TOKEN = re.compile(
+    rb"\x1b\[(?P<sgr>[0-9;:]*)m"
+    rb"|\x1b\]8;[^;\x07\x1b]*;(?P<uri>[^\x07\x1b]*)(?:\x07|\x1b\\)"
+    rb"|(?P<reset>\x1bc|\x1b\[!p)"
+)
+PARTIAL = re.compile(rb"\x1b(?:\[[0-9;:!]*|\]8;[^\x07\x1b]*\x1b?|\]8?)?\Z")
+MAX_PARTIAL = 8192
+HIGH_WATER = 1 << 20
+
+
+def sgr_underline(params, underlined):
+    parts = params.split(b";")
+    i = 0
+    while i < len(parts):
+        head, _, sub = parts[i].partition(b":")
+        code = int(head) if head else 0
+        if code in (0, 24):
+            underlined = False
+        elif code == 4:
+            underlined = sub != b"0"
+        elif code == 21:
+            underlined = True
+        elif code in (38, 48, 58) and not sub:
+            mode = parts[i + 1] if i + 1 < len(parts) else b""
+            i += 4 if mode == b"2" else 2 if mode == b"5" else 0
+        i += 1
+    return underlined
+
+
+class Filter:
+    def __init__(self):
+        self.pending = b""
+        self.in_link = False
+        # What the program itself asked for, so its own underlines survive a link.
+        self.underlined = False
+
+    def feed(self, data):
+        data = self.pending + data
+        self.pending = b""
+        partial = PARTIAL.search(data)
+        if partial and len(data) - partial.start() <= MAX_PARTIAL:
+            data, self.pending = data[: partial.start()], data[partial.start() :]
+        if b"\x1b" not in data:
+            return data
+        return TOKEN.sub(self.rewrite, data)
+
+    def flush(self):
+        data, self.pending = self.pending, b""
+        return data
+
+    def rewrite(self, match):
+        seq = match.group(0)
+        if match.group("sgr") is not None:
+            self.underlined = sgr_underline(match.group("sgr"), self.underlined)
+        elif match.group("reset"):
+            self.underlined = False
+            if seq == b"\x1bc":
+                self.in_link = False
+        else:
+            was_link, self.in_link = self.in_link, bool(match.group("uri"))
+            if was_link and not self.in_link and not self.underlined:
+                return NO_UNDERLINE + seq
+        return seq + UNDERLINE if self.in_link and not self.underlined else seq
+
+
+def write_all(fd, data):
+    while data:
+        data = data[os.write(fd, data) :]
+
+
+def main():
+    argv = sys.argv[1:]
+    if not argv:
+        sys.exit("usage: osc8-underline command [args...]")
+    try:
+        saved = termios.tcgetattr(0)
+        size = fcntl.ioctl(0, termios.TIOCGWINSZ, b"\0" * 8)
+        pid, master = pty.fork()
+    except (termios.error, OSError):
+        os.execvp(argv[0], argv)
+    if pid == 0:
+        try:
+            termios.tcsetattr(0, termios.TCSANOW, saved)
+            fcntl.ioctl(0, termios.TIOCSWINSZ, size)
+            os.execvp(argv[0], argv)
+        except Exception as error:
+            os.write(2, f"osc8-underline: {argv[0]}: {error}\n".encode())
+        os._exit(127)
+
+    state = {"status": None}
+    wake_r, wake_w = os.pipe()
+    os.set_blocking(wake_w, False)
+    os.set_blocking(master, False)
+
+    def resize(*_):
+        try:
+            fcntl.ioctl(master, termios.TIOCSWINSZ, fcntl.ioctl(0, termios.TIOCGWINSZ, b"\0" * 8))
+        except OSError:
+            pass
+
+    def forward(signum, _frame):
+        try:
+            os.kill(pid, signum)
+        except ProcessLookupError:
+            pass
+
+    def child_changed(*_):
+        try:
+            done, status = os.waitpid(pid, os.WNOHANG | os.WUNTRACED)
+        except ChildProcessError:
+            return
+        if not done:
+            return
+        if os.WIFSTOPPED(status):
+            # The program suspended itself (ctrl+z): stop too so the shell takes over, and resume it on fg.
+            termios.tcsetattr(0, termios.TCSADRAIN, saved)
+            os.killpg(os.getpgrp(), signal.SIGSTOP)
+            tty.setraw(0)
+            resize()
+            os.kill(pid, signal.SIGCONT)
+            return
+        state["status"] = status
+        try:
+            os.write(wake_w, b"x")
+        except OSError:
+            pass
+
+    signal.signal(signal.SIGWINCH, resize)
+    signal.signal(signal.SIGCHLD, child_changed)
+    for signum in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT, signal.SIGQUIT):
+        signal.signal(signum, forward)
+    child_changed()
+
+    link_filter = Filter()
+    to_child = b""
+    hung_up = False
+    tty.setraw(0)
+    try:
+        while state["status"] is None:
+            reads = [master, wake_r] + ([0] if len(to_child) < HIGH_WATER else [])
+            readable, writable, _ = select.select(
+                reads, [master] if to_child else [], [], 0.05 if link_filter.pending else None
+            )
+            if not readable and not writable:
+                write_all(1, link_filter.flush())
+                continue
+            if master in readable:
+                try:
+                    data = os.read(master, 65536)
+                except BlockingIOError:
+                    data = None
+                except OSError:
+                    break
+                if data == b"":
+                    break
+                if data:
+                    write_all(1, link_filter.feed(data))
+            if 0 in readable:
+                data = os.read(0, 65536)
+                if not data:
+                    raise OSError("terminal closed")
+                to_child += data
+            if to_child and (master in writable or 0 in readable):
+                try:
+                    to_child = to_child[os.write(master, to_child) :]
+                except BlockingIOError:
+                    pass
+        # The program has exited; anything still holding the pty open must not keep us here.
+        while True:
+            try:
+                data = os.read(master, 65536)
+            except OSError:
+                break
+            if not data:
+                break
+            write_all(1, link_filter.feed(data))
+        write_all(1, link_filter.flush())
+    except OSError:
+        hung_up = True
+    finally:
+        try:
+            termios.tcsetattr(0, termios.TCSADRAIN, saved)
+        except termios.error:
+            pass
+
+    os.close(master)
+    deadline = time.monotonic() + 5
+    while state["status"] is None:
+        child_changed()
+        if state["status"] is None:
+            if hung_up and time.monotonic() > deadline:
+                sys.exit(129)
+            time.sleep(0.02)
+    code = os.waitstatus_to_exitcode(state["status"])
+    sys.exit(code if code >= 0 else 128 - code)
+
+
+if __name__ == "__main__":
+    main()

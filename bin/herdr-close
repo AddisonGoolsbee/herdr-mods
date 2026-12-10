@@ -1,0 +1,31 @@
+#!/bin/bash
+set -euo pipefail
+ui=$HOME/agent-config/bin/herdr-ui
+
+pane_for() {
+  "$ui" ls | jq -er --arg t "$1" '[.. | objects | select(.terminal? == $t) | .pane | strings] | unique | if length == 1 then .[0] else error("expected one pane for terminal \($t), found \(length)") end'
+}
+
+close_pane() {
+  local term=$1 pane=$2
+  [[ $(pane_for "$term") == "$pane" ]] || { echo "herdr-close: target pane changed" >&2; return 1; }
+  "$ui" do pane.close --pane "$pane"
+  "$ui" ls | jq -e --arg p "$pane" 'all(.. | objects; .pane? != $p)' >/dev/null || { echo "herdr-close: could not verify closure of $pane" >&2; return 1; }
+}
+
+if [[ ${1:-} == --scheduled && $# == 3 ]]; then
+  sleep 5
+  close_pane "$2" "$3"
+  exit
+fi
+
+self=$("$HOME/agent-config/bin/herdr-address" 2>/dev/null || true)
+term=${1:-$self}
+[[ $# -le 1 && -n $term ]] || { echo 'usage: herdr-close [terminal] (defaults to HC_TERMINAL_ID)' >&2; exit 2; }
+pane=$(pane_for "$term")
+if [[ $term == "$self" ]]; then
+  hc run --bg --no-parent --rm -- /usr/bin/env "PATH=$PATH" "HERDR_APP_HOME=${HERDR_APP_HOME:-$HOME/.config/herdr-app}" /bin/bash "$0" --scheduled "$term" "$pane"
+  echo "Scheduled close of $pane ($term) in 5 seconds"
+else
+  close_pane "$term" "$pane"
+fi

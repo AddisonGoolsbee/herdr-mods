@@ -1,0 +1,26 @@
+#!/bin/bash
+# Mirrors Addison's Herdr setup to the public AddisonGoolsbee/herdr-mods repo: the mods, keys, settings and layouts from
+# the shared layer's herdr folder, plus the Claude Code integration (hooks, skills, herdr-* scripts, the link shim).
+# The layers stay the working copy because config-link syncs the Herdr config both ways with Herdr's own folders.
+set -euo pipefail
+shared=$HOME/config/shared
+personal=$HOME/config/personal
+repo=$HOME/Documents/coding/herdr-mods
+skills=(revive pause separate name-claudes cspawn)
+[[ -d $repo/.git ]] || git clone -q git@github.com:AddisonGoolsbee/herdr-mods.git "$repo"
+cd "$repo"
+git pull -q --ff-only
+sync() { mkdir -p "$(dirname "$2")"; rsync -a --delete --exclude __pycache__ "$@"; }
+for p in settings.json keys.json layouts mods seed; do sync "$shared/herdr/$p" "$repo/$p"; done
+sync --include 'herdr-*' --exclude '*' "$shared/agent/bin/" "$repo/bin/"
+sync --include 'herdr-*' --exclude '*' "$shared/agent/hooks/" "$repo/claude/hooks/"
+for s in "${skills[@]}"; do sync "$shared/agent/skills/$s/" "$repo/claude/skills/$s/"; done
+sync "$shared/agent/HERDR.md" "$repo/claude/HERDR.md"
+sync --include claude --include osc8-underline --exclude '*' "$personal/bin/" "$repo/claude/bin/"
+git add -- settings.json keys.json layouts mods seed bin claude
+changed=$(git diff --cached --name-only | cut -d/ -f1-2 | sort -u | paste -sd, - | sed 's/,/, /g')
+[[ -n $changed ]] || exit 0
+git diff --cached | "$(dirname "$0")/public-check"
+git commit -qm "Update $changed"
+git push -q
+echo "herdr-mods-publish: pushed $changed"

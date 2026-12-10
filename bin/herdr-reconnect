@@ -1,0 +1,126 @@
+#!/usr/bin/python3 -I
+# herdr-reconnect        watch for wakes and network changes, then redial dead Herdr machine lines
+# herdr-reconnect --now  check every line once
+# The core's clock stops in sleep, so it notices a line that died there only after
+# machine_timeout plus a heartbeat of awake time, and a machine that failed while
+# asleep waits out up to 30 s of backoff.
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+
+TICK_S = 5
+PROBE_S = 8
+HC = os.path.expanduser("~/.local/bin/hc")
+STATE = os.path.expanduser("~/.local/state/herdr-core/default")
+
+
+def log(msg):
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
+
+
+def rpc(method, params, timeout):
+    req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}) + "\n"
+    out = subprocess.run([HC, "connect"], input=req, capture_output=True, text=True, timeout=timeout).stdout
+    return json.loads(out.splitlines()[0])
+
+
+def machines():
+    return rpc("machine.list", {}, 10)["result"]["machines"]
+
+
+def answers(name):
+    try:
+        return subprocess.run([HC, "exec", "--on", name, "true"], capture_output=True, timeout=PROBE_S).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def line_pids(target):
+    ps = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+    pids = []
+    for row in ps.splitlines():
+        pid, _, cmd = row.strip().partition(" ")
+        argv = cmd.split()
+        if argv[:2] == ["ssh", "-S"] and argv[2].startswith(STATE + "/ssh-") and f"-T {target} " in cmd + " ":
+            pids.append(int(pid))
+    return pids
+
+
+def revive(m, why):
+    try:
+        redial(m, why)
+    except Exception as e:
+        log(f"{m['name']}: {type(e).__name__}: {e}")
+
+
+def redial(m, why):
+    name, state = m["name"], m["state"]
+    started = time.monotonic()
+    if state == "connected":
+        if answers(name):
+            return
+        pids = line_pids(m["target"])
+        log(f"{name}: no answer within {PROBE_S} s after {why}; closing line {pids}")
+        for pid in pids:
+            os.kill(pid, 15)
+    elif state == "unreachable":
+        log(f"{name}: unreachable after {why} ({m.get('why')}); dialing now")
+        rpc("machine.connect", {"machine": name}, 120)
+    else:
+        return
+    while time.monotonic() - started < 120:
+        now = next((x for x in machines() if x["name"] == name), None)
+        if now and now["state"] == "connected" and answers(name):
+            log(f"{name}: connected in {time.monotonic() - started:.1f} s")
+            return
+        time.sleep(1)
+    log(f"{name}: still {now and now['state']} after 120 s ({now and now.get('why')})")
+
+
+def sweep(why):
+    try:
+        ms = machines()
+    except Exception as e:
+        log(f"cannot list machines after {why}: {e}")
+        return
+    threads = [threading.Thread(target=revive, args=(m, why)) for m in ms]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+
+def route():
+    out = subprocess.run(["route", "-n", "get", "default"], capture_output=True, text=True).stdout
+    keys = ("gateway:", "interface:")
+    return tuple(line.split()[1] for line in out.splitlines() if line.strip().startswith(keys))
+
+
+def main():
+    if sys.argv[1:] == ["--now"]:
+        sweep("--now")
+        return
+    awake = lambda: time.clock_gettime(time.CLOCK_UPTIME_RAW)
+    wall, mono, net = time.time(), awake(), route()
+    pending = None
+    while True:
+        time.sleep(TICK_S)
+        slept = (time.time() - wall) - (awake() - mono)
+        wall, mono = time.time(), awake()
+        now = route()
+        if slept > TICK_S:
+            pending = f"waking from {slept:.0f} s asleep"
+        elif now != net and now:
+            pending = pending or f"network change to {'/'.join(now)}"
+        net = now
+        if pending and net:
+            log(pending)
+            sweep(pending)
+            pending = None
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+app = (Path.home() / 'Applications/Herdr.app').resolve()
+binary = app / 'Contents/MacOS/Herdr'
+config = Path.home() / '.config'
+waiting = []
+for path in sorted(config.glob('herdr-app*/herdr-app.sock')):
+    with socket.socket(socket.AF_UNIX) as peer:
+        try:
+            peer.connect(str(path))
+        except (ConnectionRefusedError, FileNotFoundError):
+            continue
+        # Darwin LOCAL_PEERPID identifies the listener even if an older PID still has an unlinked socket.
+        pid = peer.getsockopt(0, 2)
+        if subprocess.check_output(['ps', '-p', str(pid), '-o', 'comm='], text=True).strip() != str(binary):
+            continue
+        peer.settimeout(8)
+        peer.sendall(b'{"status":true}\n')
+        with peer.makefile() as reply:
+            status = json.loads(reply.readline())
+    if status.get('error') == 'no window is open':
+        os.kill(pid, signal.SIGTERM)
+    elif status.get('windows'):
+        print(f'restart {pid} {path.parent} ({", ".join(status["windows"])})', flush=True)
+        env = os.environ.copy()
+        env.pop('CLAUDE_CODE_CHILD_SESSION', None)
+        subprocess.run(['open', '-n', '-g', '-a', app, '--env', f'HERDR_APP_HOME={path.parent}', '--env', f'HERDR_APP_HANDOFF={pid}'], env=env, check=True)
+    else:
+        sys.exit(f'herdr-restart: {path.parent} did not report its windows: {status}')
+    waiting.append(pid)
+
+deadline = time.monotonic() + 20
+for pid in waiting:
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        if time.monotonic() >= deadline:
+            sys.exit(f'herdr-restart: old process {pid} is still running')
+        time.sleep(0.05)

@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import secrets
+import subprocess
+import sys
+
+
+def call(method, **params):
+    messages = [{"jsonrpc": "2.0", "id": i, "method": m, "params": p}
+                for i, (m, p) in enumerate([("hello", {}), (method, params)], 1)]
+    with subprocess.Popen(["hc", "connect"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as core:
+        try:
+            for message in messages:
+                core.stdin.write(json.dumps(message) + "\n")
+                core.stdin.flush()
+                for line in core.stdout:
+                    reply = json.loads(line)
+                    if reply.get("id") == message["id"]:
+                        if "error" in reply:
+                            raise ValueError(f"{method}: {reply['error']}")
+                        break
+                else:
+                    raise ValueError("core disconnected before replying")
+            return reply["result"]
+        finally:
+            core.stdin.close()
+
+
+def choose(items, key, kind):
+    matches = [v for v in items if key is None or key in (v["id"], v["name"])]
+    if len(matches) != 1:
+        raise ValueError(f"expected one {kind} for {key!r}, found {len(matches)}; specify its ID")
+    return matches[0]
+
+
+def blocks(node):
+    if node["type"] == "block":
+        yield node
+    else:
+        for child in node["children"]:
+            yield from blocks(child)
+
+
+def remove(node, block):
+    for child in node["children"][:]:
+        if child is block:
+            node["children"].remove(child)
+            return True
+        if child["type"] != "block" and remove(child, block):
+            if not child["children"]:
+                node["children"].remove(child)
+            return True
+    return False
+
+
+def locate(spaces, term):
+    return [(space, tab, b) for space in spaces for tab in space["tabs"] for b in blocks(tab["root"])
+            if b["content"].get("terminal") == term]
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Place kept terminals in an existing tab on their own core. No window is needed.")
+    parser.add_argument("terminals", nargs="+", metavar="TERMINAL")
+    parser.add_argument("--to", required=True, metavar="SPACE")
+    parser.add_argument("--tab", help="required if the space has multiple tabs")
+    parser.add_argument("--on", help="target core, as listed by hc machine ls")
+    args = parser.parse_args()
+    prefix = args.on + "/" if args.on else ""
+    terms = [t.removeprefix(prefix) for t in args.terminals]
+    if len(set(terms)) != len(terms) or any("/" in t for t in terms):
+        parser.error("supply distinct terminals from one core; --on must match any machine prefix")
+    spec = {"name": "herdr-app", "on": args.on}
+    doc = call("doc.get", **spec)
+    spaces = doc["value"]["spaces"]
+    space = choose(spaces, args.to.removeprefix(prefix), "space")
+    tab = choose(space["tabs"], args.tab.removeprefix(prefix) if args.tab else None, "tab")
+    if "children" not in tab["root"]:
+        raise ValueError("destination tab has no pane container")
+    changed = False
+    expected = {}
+    for term in terms:
+        addr = prefix + term
+        rec = call("terminal.get", terminal=addr)
+        if rec["address"] != addr or rec["state"] != "live" or not rec["keep"]:
+            raise ValueError(f"{addr}: expected the exact address of a live kept terminal")
+        existing = locate(spaces, term)
+        if len(existing) > 1 or any(b.get("hidden") or b.get("closable") is False for _, _, b in existing):
+            raise ValueError(f"{addr}: pane is reserved, hidden or duplicated")
+        if existing:
+            _, source, block = existing[0]
+            expected[term] = (block["id"], rec["pid"])
+            if source is tab:
+                continue
+            if not remove(source["root"], block):
+                raise ValueError(f"{addr}: source pane could not be detached")
+            marks = source.get("importantPaneBorders", {})
+            if block["id"] in marks:
+                tab.setdefault("importantPaneBorders", {})[block["id"]] = marks.pop(block["id"])
+                if not marks:
+                    del source["importantPaneBorders"]
+        else:
+            if rec["labels"].get("herdr.space") or rec["labels"].get("herdr.tab"):
+                raise ValueError(f"{addr}: already labeled for adoption; verify its existing placement")
+            block = {"type": "block", "content": {"terminal": term}, "id": "p" + secrets.token_hex(16)}
+            expected[term] = (block["id"], rec["pid"])
+        tab["root"]["children"].append(block)
+        changed = True
+    if changed:
+        call("doc.set", **spec, value=doc["value"], version=doc["version"])
+    labels = {"herdr.space": space["id"], "herdr.tab": tab["id"]}
+    for term in terms:
+        call("terminal.label", terminal=prefix + term, labels=labels)
+    current = call("doc.get", **spec)["value"]["spaces"]
+    for term, (pane, pid) in expected.items():
+        placement = [(s["id"], t["id"], b["id"]) for s, t, b in locate(current, term)]
+        rec = call("terminal.get", terminal=prefix + term)
+        if placement != [(space["id"], tab["id"], pane)] or rec["state"] != "live" or rec["pid"] != pid or any(rec["labels"].get(k) != v for k, v in labels.items()):
+            raise ValueError(f"{prefix + term}: placement changed during verification; inspect before retrying")
+        print(f"{prefix + term} -> {space['name']} ({prefix + tab['id']}, {prefix + pane})")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyError, TypeError, ValueError, OSError) as exc:
+        sys.exit(f"herdr-move-pane: {exc}")

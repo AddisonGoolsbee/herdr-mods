@@ -1,0 +1,116 @@
+#!/bin/bash
+# herdr-build publish     build and install ~/packages/herdr-app's checkout, then export it to the shared layer
+# herdr-build             build and install the exported build on this Mac
+# herdr-build --if-stale  the same, only when the export differs from what this Mac installed (post-sync runs this)
+# Every successful build ends by restarting Herdr.
+set -eEuo pipefail
+[[ $(uname -s) == Darwin ]] || exit 0
+
+LAYER=$HOME/config/shared/herdr/build
+DEV=$HOME/packages/herdr-app
+SRC=$HOME/.local/share/herdr-build/src
+STATE=$HOME/.local/state/herdr-build
+FORK=https://github.com/AddisonGoolsbee/herdr-app.git
+IDENTITY="Herdr Local Signing"
+KEYCHAIN="$HOME/Library/Keychains/herdr-signing.keychain-db"
+mkdir -p "$STATE"
+
+# install-macos bakes the builder's PATH into the app, so build under the login shell's.
+PATH=$(env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh /bin/zsh -lic 'print -r -- "$PATH"' </dev/null | tail -n1)
+export PATH RUSTUP_TOOLCHAIN=1.98.1
+
+if [[ -z ${HERDR_BUILD_LOCKED:-} ]]; then
+  exec env HERDR_BUILD_LOCKED=1 lockf -s -t 0 "$STATE/lock" "$0" "$@"
+fi
+
+stamp() { cat "$LAYER/base" "$LAYER/local.patch" | shasum | cut -c1-40; }
+notify() { osascript -e "display notification \"$1\" with title \"herdr-build\"" || true; }
+
+toolchains() {
+  rustup toolchain list | grep -q '^1\.98\.1-' || rustup toolchain install 1.98.1 --profile minimal
+  mise install -q zig@0.16.0
+  PATH=$(mise where zig@0.16.0)/bin:$PATH
+}
+
+# open hands its caller's environment to Herdr, so drop what only the build needs.
+# TCC keys ad-hoc signed apps to their cdhash, so every rebuild lost Full Disk Access. A stable self-signed identity keeps the grant.
+# Its own keychain with a fixed password, so codesign never asks for the login password.
+sign() {
+  [[ -e $KEYCHAIN ]] || make_identity
+  security unlock-keychain -p herdr "$KEYCHAIN"
+  # codesign only finds identities in searched keychains, but a locked keychain in the search list prompts at login.
+  local searched rc=0
+  searched=($(security list-keychains -d user | tr -d '"' | grep -v '/herdr-signing\.keychain-db$'))
+  security list-keychains -d user -s "${searched[@]}" "$KEYCHAIN"
+  codesign --force --keychain "$KEYCHAIN" --sign "$IDENTITY" "$HOME/Applications/Herdr.app" || rc=$?
+  security list-keychains -d user -s "${searched[@]}"
+  (( rc == 0 )) || return $rc
+  # install-macos registered the ad hoc signature; launching against that fails with "Codesigning issue" (162).
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$HOME/Applications/Herdr.app"
+}
+
+make_identity() {
+  local d
+  d=$(mktemp -d)
+  /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 36500 -subj "/CN=$IDENTITY" \
+    -addext keyUsage=critical,digitalSignature -addext extendedKeyUsage=critical,codeSigning \
+    -keyout "$d/key.pem" -out "$d/cert.pem"
+  /usr/bin/openssl pkcs12 -export -inkey "$d/key.pem" -in "$d/cert.pem" -passout pass:herdr -out "$d/id.p12"
+  security create-keychain -p herdr "$KEYCHAIN"
+  security set-keychain-settings "$KEYCHAIN"
+  security import "$d/id.p12" -k "$KEYCHAIN" -P herdr -T /usr/bin/codesign
+  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k herdr "$KEYCHAIN" >/dev/null
+  while security delete-identity -c "$IDENTITY" "$HOME/Library/Keychains/login.keychain-db" 2>/dev/null; do :; done
+  rm -rf "${d:?}"
+}
+
+restart() { env -u RUSTUP_TOOLCHAIN -u HERDR_BUILD_LOCKED "$(dirname "$0")/herdr-restart"; }
+
+publish() {
+  cd "$DEV"
+  [[ -z $(git status --porcelain --untracked-files=no) ]] || { echo "herdr-build: commit everything in $DEV first" >&2; exit 1; }
+  git fetch -q fork
+  local base
+  base=$(git merge-base HEAD fork/master)
+  toolchains
+  bash scripts/install-macos
+  sign
+  mkdir -p "$LAYER"
+  git diff --binary "$base" HEAD > "$LAYER/local.patch.tmp"
+  mv "$LAYER/local.patch.tmp" "$LAYER/local.patch"
+  echo "$base" > "$LAYER/base"
+  stamp > "$STATE/installed"
+  echo "herdr-build: published $(git rev-parse --short HEAD) on $(git branch --show-current) over fork $base"
+  restart
+}
+
+install() {
+  local s
+  s=$(stamp)
+  if [[ ${1:-} == --if-stale ]]; then
+    [[ $(cat "$STATE/installed" 2>/dev/null) == "$s" || $(cat "$STATE/failed" 2>/dev/null) == "$s" ]] && return
+  fi
+  echo "$(date '+%F %T') building $s"
+  trap 'echo "$s" > "$STATE/failed"; notify "Herdr build failed, see ~/Library/Logs/herdr-build.log"' ERR
+  [[ -d $SRC/.git ]] || git clone -q "$FORK" "$SRC"
+  cd "$SRC"
+  git fetch -q origin
+  git checkout -q -f --detach "$(cat "$LAYER/base")"
+  git clean -fdq
+  git submodule update -q --init --recursive
+  git apply "$LAYER/local.patch"
+  toolchains
+  bash scripts/install-macos
+  sign
+  echo "$s" > "$STATE/installed"
+  rm -f "$STATE/failed"
+  trap 'notify "New Herdr build installed, but herdr-restart failed. See ~/Library/Logs/herdr-build.log"' ERR
+  restart
+  notify "New Herdr build installed and restarted."
+}
+
+case ${1:-} in
+  publish) publish ;;
+  ""|--if-stale) install "${1:-}" ;;
+  *) echo "usage: herdr-build [publish|--if-stale]" >&2; exit 2 ;;
+esac

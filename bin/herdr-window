@@ -1,0 +1,3 @@
+#!/bin/sh
+export HERDR_APP_HOME="$HOME/.config/herdr-app"
+exec "$HOME/.local/bin/herdr-app" do window.new

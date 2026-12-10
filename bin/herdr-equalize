@@ -1,0 +1,149 @@
+#!/usr/bin/python3 -I
+"""Pane sizes in Herdr. `herdr-equalize` evens every split once. `herdr-equalize --watch` keeps each split's sizes when a pane joins or leaves it: a new pane gets its siblings' average size, the rest keep their sizes relative to each other. A fixed px child (a minimized pane) is never resized or counted in the average. A child that wraps or unwraps an old one (a split across the axis, or closing one of two) keeps the old child's size."""
+import json, subprocess, sys
+
+DOC = "herdr-app"
+
+
+class Core:
+    def __init__(self):
+        self.p = subprocess.Popen(["hc", "connect"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.n = 0
+        self.call("hello", {})
+
+    def send(self, method, params):
+        self.n += 1
+        self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.n, "method": method, "params": params}) + "\n")
+        self.p.stdin.flush()
+        return self.n
+
+    def call(self, method, params):
+        i = self.send(method, params)
+        while True:
+            msg = json.loads(self.p.stdout.readline())
+            if msg.get("id") == i:
+                if "error" in msg:
+                    raise RuntimeError(msg["error"])
+                return msg["result"]
+
+
+def is_doc_event(msg):
+    params = msg.get("params") or {}
+    return (params.get("type") == "doc" and params.get("data", {}).get("name") == DOC) or params.get("type") == "missed"
+
+
+def splits(node, out):
+    kids = node.get("children")
+    if kids:
+        out[node["id"]] = node
+        for k in kids:
+            splits(k, out)
+    return out
+
+
+def all_splits(value):
+    out = {}
+    if value is None:
+        return out
+    for space in value.get("spaces", []):
+        for tab in space.get("tabs", []):
+            splits(tab["root"], out)
+    return out
+
+
+def ids_of(node):
+    out = {node["id"]}
+    for k in node.get("children", []):
+        out |= ids_of(k)
+    return out
+
+
+def fixed(node):
+    return "px" in (node.get("size") or {})
+
+
+def weight(node):
+    return None if fixed(node) else (node.get("size") or {}).get("weight", 1.0)
+
+
+def set_weights(node, weights):
+    changed = False
+    for k, w in zip(node["children"], weights):
+        if w is not None and k.get("size") != {"weight": w}:
+            k["size"] = {"weight": w}
+            changed = True
+    return changed
+
+
+def even(found, prior):
+    return [[None if fixed(k) else 1.0 for k in n["children"]] for n in found.values()], list(found.values())
+
+
+def keep_sizes(found, prior):
+    nodes, weights = [], []
+    for sid, n in found.items():
+        before = prior.get(sid)
+        ids = [k["id"] for k in n["children"]]
+        if before is None or set(before) == set(ids):
+            continue
+        gone = [old for i, old in before.items() if i not in ids]
+        kept = {}
+        for k in n["children"]:
+            if fixed(k):
+                continue
+            if k["id"] in before:
+                if before[k["id"]][0] is not None:
+                    kept[k["id"]] = before[k["id"]][0]
+                continue
+            inside = ids_of(k)
+            same = next((old for old in gone if old[1] & inside), None)
+            if same and same[0] is not None:
+                kept[k["id"]] = same[0]
+        known = [kept[k["id"]] for k in n["children"] if k["id"] in kept]
+        avg = sum(known) / len(known) if known else 1.0
+        nodes.append(n)
+        weights.append([None if fixed(k) else kept.get(k["id"], avg) for k in n["children"]])
+    return weights, nodes
+
+
+def apply(core, rule, prior):
+    while True:
+        doc = core.call("doc.get", {"name": DOC})
+        found = all_splits(doc["value"])
+        weights, nodes = rule(found, prior)
+        changed = False
+        for n, w in zip(nodes, weights):
+            if set_weights(n, w):
+                print(f"resized {n['id']} to {['px' if x is None else round(x, 3) for x in w]} at version {doc['version']}", flush=True)
+                changed = True
+        if not changed:
+            return found
+        try:
+            core.call("doc.set", {"name": DOC, "value": doc["value"], "version": doc["version"]})
+            return all_splits(core.call("doc.get", {"name": DOC})["value"])
+        except RuntimeError as e:
+            if "conflict" not in str(e):
+                raise
+
+
+def sizes(found):
+    return {sid: {k["id"]: (weight(k), ids_of(k)) for k in n["children"]} for sid, n in found.items()}
+
+
+def main():
+    core = Core()
+    if "--watch" not in sys.argv:
+        apply(core, even, {})
+        return
+    events = Core()
+    events.call("events.subscribe", {})
+    seen = sizes(all_splits(core.call("doc.get", {"name": DOC})["value"]))
+    print(f"Watching {DOC} for pane size changes", flush=True)
+    for line in events.p.stdout:
+        if not is_doc_event(json.loads(line)):
+            continue
+        seen = sizes(apply(core, keep_sizes, seen))
+    sys.exit("hc connect closed")
+
+
+main()

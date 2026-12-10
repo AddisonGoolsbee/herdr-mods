@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+import argparse
+from contextlib import contextmanager
+import fcntl
+import json
+import os
+from pathlib import Path
+import shlex
+import signal
+import socket
+import subprocess
+import sys
+from urllib.parse import quote
+
+
+REMOTE = {'pane.flag': 'requested', 'pane.dim': 'dim', 'pane.undim': 'undim', 'unflag': 'unflag'}
+
+
+def notify(term, command='pane.flag'):
+    if (Path.home() / '.config/herdr-app').is_dir():
+        notify_local(term, command)
+    else:
+        notify_laptops(term, command)
+
+
+def notify_laptops(term, command):
+    hosts = json.loads((Path.home() / 'agent-config/hosts.json').read_text())['hosts']
+    here = socket.gethostname().split('.')[0]
+    machine = next(h['herdr'] for h in hosts if h.get('hostname') == here and h.get('herdr') and h.get('kind') != 'laptop')
+    remote = 'PATH="$HOME/.local/bin:$PATH" "$HOME/agent-config/bin/herdr-flag" --terminal {} ' + REMOTE[command]
+    calls = [
+        subprocess.Popen(
+            ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'ControlPersist=no', h['ssh'], remote.format(shlex.quote(f'{machine}/{term}'))],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True,
+        )
+        for h in hosts if h.get('kind') == 'laptop' and h.get('herdr') and h.get('ssh')
+    ]
+    sent = False
+    for call in calls:
+        try:
+            output = call.communicate(timeout=8)[0]
+        except subprocess.TimeoutExpired:
+            # ssh's ProxyCommand (session-manager-plugin) outlives ssh and holds the pipe open, so kill the whole group.
+            os.killpg(call.pid, signal.SIGKILL)
+            output = call.communicate()[0]
+        if call.returncode:
+            print(output, file=sys.stderr)
+        else:
+            sent = True
+    if not sent:
+        raise RuntimeError(f'No laptop Herdr window accepted {command}')
+
+
+def notify_local(term, command):
+    config = Path.home() / '.config'
+    sent = False
+    for home in [config / 'herdr-app', *sorted(config.glob('herdr-app-*'))]:
+        if not home.is_dir():
+            continue
+        env = dict(os.environ, HERDR_APP_HOME=str(home))
+        status = subprocess.run(['herdr-app', 'status'], env=env, capture_output=True, text=True)
+        if status.returncode:
+            continue
+        windows = json.loads(status.stdout)['windows']
+        if command == 'unflag':
+            # Flags are shared by every window and pane.flag cannot clear without toggling, so set then toggle once.
+            steps = [(windows[0], 'pane.flag', {'terminal': term}), (windows[0], 'pane.flag', {'terminal': term, 'toggle': True})]
+        else:
+            steps = [(window, command, {'terminal': term}) for window in windows]
+        for window, name, args in steps:
+            call = subprocess.run(['herdr-app', '--window', window, 'do', name, json.dumps(args)], env=env, capture_output=True, text=True)
+            if call.returncode:
+                print(call.stderr or call.stdout, file=sys.stderr)
+                if command == 'unflag':
+                    raise RuntimeError(f'Herdr window {window} refused {name}; the pane may still be flagged')
+            else:
+                sent = True
+    if not sent:
+        raise RuntimeError(f'No Herdr window accepted {command}')
+
+
+@contextmanager
+def pane_state(term):
+    root = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'herdr-flags'
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    key = quote(term, safe='')
+    path = root / (key + '.json')
+    with (root / (key + '.lock')).open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = json.loads(path.read_text()) if path.exists() else {}
+        original = state.copy()
+        yield state
+        if state == original:
+            return
+        if not state:
+            path.unlink(missing_ok=True)
+            return
+        tmp = root / (key + '.tmp')
+        tmp.write_text(json.dumps(state) + '\n')
+        tmp.replace(path)
+
+
+def clear_assignment(state):
+    for key in tuple(state):
+        if key not in ('last_reply', 'dimmed'):
+            del state[key]
+
+
+def set_dim(term, on, force=False):
+    with pane_state(term) as state:
+        if not (on or force or state.get('dimmed')):
+            return
+        notify(term, 'pane.dim' if on else 'pane.undim')
+        if on:
+            state['dimmed'] = True
+        else:
+            state.pop('dimmed', None)
+
+
+def verify(check):
+    return subprocess.run(check['argv'], cwd=check['cwd'], stdout=subprocess.DEVNULL).returncode
+
+
+def flag(term, state):
+    notify(term)
+    state.pop('dimmed', None)
+
+
+def finish_reply(term, reply_id, direct):
+    with pane_state(term) as state:
+        if state.get('last_reply') == reply_id:
+            return
+        if reason := state.get('pending_need'):
+            if reason != state.get('need'):
+                flag(term, state)
+            state['need'] = state.pop('pending_need')
+        elif state.get('ready') and not state.get('delivered'):
+            if verify(state['check']):
+                state.pop('ready')
+                state['last_reply'] = reply_id
+                return
+            flag(term, state)
+            state['delivered'] = True
+            state.pop('ready')
+        elif direct:
+            flag(term, state)
+        else:
+            return
+        state['last_reply'] = reply_id
+
+
+def run(argv=None):
+    parser = argparse.ArgumentParser(description='Manage verification for marked Herdr replies.')
+    parser.add_argument('--terminal', default=os.environ.get('HC_TERMINAL_ID'))
+    modes = parser.add_subparsers(dest='mode', required=True)
+    for mode in ('arm', 'check'):
+        modes.add_parser(mode).add_argument('command', nargs=argparse.REMAINDER)
+    modes.add_parser('need', help='record the action requested in the next marked reply').add_argument('reason')
+    modes.add_parser('requested', help='Addison explicitly asked for a flag now')
+    modes.add_parser('dim', help='dim the pane while it waits hours on other people')
+    modes.add_parser('undim', help='return a dimmed pane to normal')
+    modes.add_parser('unflag', help='clear a flag whose outcome no longer needs Addison')
+    modes.add_parser('cancel', help='forget an assignment Addison canceled or replaced')
+    a = parser.parse_args(argv)
+    if not a.terminal or (a.mode == 'need' and not a.reason.strip()):
+        parser.error('A terminal and a nonempty reason for need are required')
+    if a.mode in ('arm', 'check') and (len(a.command) < 2 or a.command[0] != '--'):
+        parser.error(f'{a.mode} requires -- followed by the verification command and its arguments')
+    if a.mode == 'requested':
+        with pane_state(a.terminal) as state:
+            flag(a.terminal, state)
+        return 0
+    if a.mode in ('dim', 'undim'):
+        set_dim(a.terminal, a.mode == 'dim', force=True)
+        return 0
+    if a.mode == 'unflag':
+        notify(a.terminal, 'unflag')
+        return 0
+    with pane_state(a.terminal) as state:
+        if a.mode == 'arm':
+            check = {'argv': a.command[1:], 'cwd': os.getcwd()}
+            if state.get('check') == check and not state.get('delivered'):
+                return 0
+            if 'check' in state and not state.get('delivered'):
+                raise RuntimeError('An unfinished assignment already owns this pane’s completion check')
+            clear_assignment(state)
+            state['check'] = check
+        elif a.mode == 'check':
+            if state.get('delivered') or state.get('check', {}).get('argv') != a.command[1:]:
+                return 1
+            code = verify(state['check'])
+            state['ready'] = code == 0
+            return code
+        elif a.mode == 'need':
+            state['pending_need'] = a.reason
+        elif a.mode == 'cancel':
+            clear_assignment(state)
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(run())
+    except (OSError, ValueError, RuntimeError) as error:
+        sys.exit(f'herdr-flag: {error}')
