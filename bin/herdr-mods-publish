@@ -11,7 +11,7 @@ skills=(revive pause separate name-claudes cspawn)
 cd "$repo"
 git pull -q --ff-only
 sync() { mkdir -p "$(dirname "$2")"; rsync -a --delete --exclude __pycache__ "$@"; }
-for p in settings.json keys.json layouts mods seed; do sync "$shared/herdr/$p" "$repo/$p"; done
+for p in settings.json keys.json layouts mods seed; do sync "$shared/herdr/$p" "$repo/"; done
 sync --include 'herdr-*' --exclude '*' "$shared/agent/bin/" "$repo/bin/"
 sync --include 'herdr-*' --exclude '*' "$shared/agent/hooks/" "$repo/claude/hooks/"
 for s in "${skills[@]}"; do sync "$shared/agent/skills/$s/" "$repo/claude/skills/$s/"; done
