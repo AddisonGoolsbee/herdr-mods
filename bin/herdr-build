@@ -1,6 +1,7 @@
 #!/bin/bash
-# herdr-build publish     build and install ~/packages/herdr-app's checkout, then export it to the shared layer
-# herdr-build             build and install the exported build on this Mac
+# herdr-build publish     push ~/packages/herdr-app's addison branch to the public fork, build and install it, and pin
+#                         its commit in the shared layer
+# herdr-build             build and install the pinned commit on this Mac
 # herdr-build --if-stale  the same, only when the export differs from what this Mac installed (post-sync runs this)
 # Every successful build ends by restarting Herdr.
 set -eEuo pipefail
@@ -11,6 +12,7 @@ DEV=$HOME/packages/herdr-app
 SRC=$HOME/.local/share/herdr-build/src
 STATE=$HOME/.local/state/herdr-build
 FORK=https://github.com/AddisonGoolsbee/herdr-app.git
+BRANCH=addison
 IDENTITY="Herdr Local Signing"
 KEYCHAIN="$HOME/Library/Keychains/herdr-signing.keychain-db"
 mkdir -p "$STATE"
@@ -23,7 +25,7 @@ if [[ -z ${HERDR_BUILD_LOCKED:-} ]]; then
   exec env HERDR_BUILD_LOCKED=1 lockf -s -t 0 "$STATE/lock" "$0" "$@"
 fi
 
-stamp() { cat "$LAYER/base" "$LAYER/local.patch" | shasum | cut -c1-40; }
+stamp() { cat "$LAYER/commit"; }
 notify() { osascript -e "display notification \"$1\" with title \"herdr-build\"" || true; }
 
 toolchains() {
@@ -68,19 +70,18 @@ restart() { env -u RUSTUP_TOOLCHAIN -u HERDR_BUILD_LOCKED "$(dirname "$0")/herdr
 
 publish() {
   cd "$DEV"
+  [[ $(git branch --show-current) == "$BRANCH" ]] || { echo "herdr-build: publish from the $BRANCH branch" >&2; exit 1; }
   [[ -z $(git status --porcelain --untracked-files=no) ]] || { echo "herdr-build: commit everything in $DEV first" >&2; exit 1; }
   git fetch -q fork
-  local base
-  base=$(git merge-base HEAD fork/master)
+  git log -p --cc --author=AddisonGoolsbee HEAD --not --remotes=fork | "$(dirname "$0")/public-check"
+  git push -q fork "$BRANCH"
   toolchains
   bash scripts/install-macos
   sign
   mkdir -p "$LAYER"
-  git diff --binary "$base" HEAD > "$LAYER/local.patch.tmp"
-  mv "$LAYER/local.patch.tmp" "$LAYER/local.patch"
-  echo "$base" > "$LAYER/base"
+  git rev-parse HEAD > "$LAYER/commit"
   stamp > "$STATE/installed"
-  echo "herdr-build: published $(git rev-parse --short HEAD) on $(git branch --show-current) over fork $base"
+  echo "herdr-build: published $(git rev-parse --short HEAD) on $BRANCH"
   restart
 }
 
@@ -94,11 +95,10 @@ install() {
   trap 'echo "$s" > "$STATE/failed"; notify "Herdr build failed, see ~/Library/Logs/herdr-build.log"' ERR
   [[ -d $SRC/.git ]] || git clone -q "$FORK" "$SRC"
   cd "$SRC"
-  git fetch -q origin
-  git checkout -q -f --detach "$(cat "$LAYER/base")"
+  git fetch -q origin "$BRANCH"
+  git checkout -q -f --detach "$(cat "$LAYER/commit")"
   git clean -fdq
   git submodule update -q --init --recursive
-  git apply "$LAYER/local.patch"
   toolchains
   bash scripts/install-macos
   sign
