@@ -48,6 +48,26 @@ def marked_turn(event):
     return None
 
 
+def typed_while_working(path):
+    # A message Addison typed during the turn and Claude Code has not started yet: he is in the pane and reads this reply next.
+    with open(path, 'rb') as transcript:
+        if not transcript.seek(0, os.SEEK_END):
+            return False
+        with mmap.mmap(transcript.fileno(), 0, access=mmap.ACCESS_READ) as records:
+            pos = records.rfind(b'{"type":"queue-operation"')
+            if pos < 0:
+                return False
+            stop = records.find(b'\n', pos)
+            record = json.loads(records[pos:stop if stop >= 0 else len(records)])
+    content = record.get('content')
+    if record.get('operation') != 'enqueue' or not isinstance(content, str):
+        return False
+    content = content.lstrip()
+    if content.startswith('<pasted_content'):
+        content = content.split('>', 1)[-1].lstrip()
+    return not content.startswith(('<task-notification>', '<hc from='))
+
+
 def nested():
     # A claude -p or codex exec run from another agent's tool inherits that agent's HC_TERMINAL_ID; only the pane's own agent may mark it.
     procs = {}
@@ -71,6 +91,8 @@ if __name__ == '__main__' and os.environ.get('HC_TERMINAL_ID') and not nested():
     event = json.load(sys.stdin)
     term = os.environ['HC_TERMINAL_ID']
     flag, dim = markers(event.get('last_assistant_message') or '')
+    if (flag or dim) and 'prompt_id' in event and event.get('transcript_path') and typed_while_working(event['transcript_path']):
+        flag = dim = False
     if flag or dim:
         helper = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/herdr-flag'))
         helper['set_dim'](term, dim)

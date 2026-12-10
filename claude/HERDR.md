@@ -36,7 +36,7 @@ Start every Claude as `$HOME/.local/bin/ai-claude [--resume <id>]` and every Cod
 
 ## Flagging the panel
 
-Write the complete final reply first. For a verified direct answer, verified completion or specific request for Addison to unblock work, append two zero width spaces (U+200B U+200B) immediately after the last visible character. The marker appears once, at the very end. Call it “the answer marker” in explanations. Only the Stop hook dispatches automatic flags.
+Write the complete final reply first. For a verified direct answer, verified completion or specific request for Addison to unblock work, append two zero width spaces (U+200B U+200B) immediately after the last visible character. The marker appears once, at the very end. Call it “the answer marker” in explanations. Only the Stop hook dispatches automatic flags. It skips the flag (and the dim) when Addison typed a message during the turn that has not started yet: he is already in the pane, and the flag would stay lit while the agent works on that message (seen 2026-12-10).
 
 Register an asynchronous finish condition with `herdr-flag arm -- CHECK [ARGS...]`. `check -- CHECK [ARGS...]` tests only that command and prepares a verified outcome without notifying. If it passes, report the outcome in a marked final reply. The hook checks again before flagging. A direct side answer may use the marker while work is still pending. A routine queued watcher reply stays unmarked; a queued completion or specific request for help can use the marker after verification or `need` respectively. `requested` is reserved for an explicit request to flag immediately. `--terminal ADDRESS` targets another pane.
 
