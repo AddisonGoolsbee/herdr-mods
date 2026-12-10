@@ -1,4 +1,4 @@
-# herdr-setup
+# herdr-mods
 
 Addison's [Herdr](https://github.com/herdrdev/herdr-app) setup: mods, key bindings, settings and the flat layout. It runs on a personal build of Herdr from the [`addison` branch](https://github.com/AddisonGoolsbee/herdr-app/tree/addison) of the fork, so some mods use commands upstream doesn't have yet.
 
