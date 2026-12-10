@@ -95,10 +95,24 @@
         "direction": "left"
       }
     },
+    "cmd-ctrl-shift-left": {
+      "command": "pane.resize",
+      "args": {
+        "direction": "left",
+        "shrink": true
+      }
+    },
     "cmd-ctrl-right": {
       "command": "pane.resize",
       "args": {
         "direction": "right"
+      }
+    },
+    "cmd-ctrl-shift-right": {
+      "command": "pane.resize",
+      "args": {
+        "direction": "right",
+        "shrink": true
       }
     },
     "cmd-ctrl-up": {
@@ -107,10 +121,24 @@
         "direction": "up"
       }
     },
+    "cmd-ctrl-shift-up": {
+      "command": "pane.resize",
+      "args": {
+        "direction": "up",
+        "shrink": true
+      }
+    },
     "cmd-ctrl-down": {
       "command": "pane.resize",
       "args": {
         "direction": "down"
+      }
+    },
+    "cmd-ctrl-shift-down": {
+      "command": "pane.resize",
+      "args": {
+        "direction": "down",
+        "shrink": true
       }
     },
     "cmd-ctrl-alt-shift-v": {
