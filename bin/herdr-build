@@ -110,6 +110,8 @@ put_core() {
   sh "$2" "$HOME/.local/bin/herdr-core"
 }
 
+holders() { ps -axo pid=,command= | awk '/\/MacOS\/herdr-core hold / {print $1}'; }
+
 installed_req() { codesign -d -r- "$HOME/.local/share/herdr-core/current" 2>&1 | sed -n 's/^designated => //p'; }
 
 # TCC keeps one code requirement per bundle id, so a holder still running another signature flips the core's grants with
@@ -117,7 +119,7 @@ installed_req() { codesign -d -r- "$HOME/.local/share/herdr-core/current" 2>&1 |
 old_holders() {
   local req pid
   req=$(installed_req)
-  for pid in $(ps -axo pid=,command= | awk '$2 ~ /\/herdr-core$/ && $3 == "hold" {print $1}'); do
+  for pid in $(holders); do
     codesign -v -R="$req" "$pid" || echo "$pid"
   done
   return 0
@@ -131,7 +133,7 @@ apply_staged_core() {
   [[ -f $STAGED/commit ]] || return 0
   boot=$(sysctl -n kern.boottime | sed -E 's/^\{ sec = ([0-9]+),.*/\1/')
   (( boot > $(stat -f %m "$STAGED/commit") )) || return 0
-  for pid in $(ps -axo pid=,command= | awk '$2 ~ /\/herdr-core$/ && $3 == "hold" {print $1}'); do
+  for pid in $(holders); do
     for shell in $(pgrep -P "$pid"); do
       pgrep -q -P "$shell" && { echo "herdr-build: terminal shell $shell is running something; the staged core waits" >&2; return 0; }
     done

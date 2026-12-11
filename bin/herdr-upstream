@@ -19,35 +19,42 @@ handoff() {
 
 failures() { cargo test --release 2>&1 | sed -n 's/^test \(.*\) \.\.\. FAILED$/\1/p' | sort; }
 
-# Merges and tests one checkout; prints "merged" when it took new upstream commits.
+# Merges and tests in a worktree of its own (kept between runs, so its submodules and build stay warm), never in the
+# checkout other sessions work in; that checkout only gets a fast-forward at the end. Prints "merged" when it took new
+# upstream commits.
 merge() {
-  local dir=$1 upstream=$2
+  local dir=$1 upstream=$2 name wt behind mine theirs new merged
+  name=$(basename "$dir")
+  wt=$HOME/workspace/.herdr-upstream/$name
   cd "$dir"
-  [[ $(git branch --show-current) == addison && -z $(git status --porcelain --untracked-files=no) ]] \
-    || { log "$dir: skipped, not a clean addison checkout"; return 1; }
   git remote get-url upstream >/dev/null 2>&1 || git remote add upstream "$upstream"
   git fetch -q upstream
-  local behind before mine theirs new
-  behind=$(git rev-list --count HEAD..upstream/master)
-  (( behind > 0 )) || { log "$dir: up to date"; return 0; }
-  log "$dir: merging $behind upstream commits"
-  before=$(git rev-parse HEAD)
+  behind=$(git rev-list --count addison..upstream/master)
+  (( behind > 0 )) || { log "$name: up to date"; return 0; }
+  log "$name: merging $behind upstream commits"
+  [[ -d $wt ]] || git worktree add -q --detach "$wt" addison
+  cd "$wt"
+  git checkout -q -f -B upstream-merge addison
+  export CARGO_TARGET_DIR=$wt-target
   if ! git merge -q --no-edit upstream/master; then
     git merge --abort
     handoff "$dir" "merging $behind upstream commits conflicts"
     return 1
   fi
+  merged=$(git rev-parse HEAD)
   git submodule update -q --init --recursive
   mine=$(failures)
   git checkout -q --detach upstream/master
   git submodule update -q --init --recursive
   theirs=$(failures)
-  git checkout -q addison
-  git submodule update -q --init --recursive
   new=$(comm -23 <(echo "$mine") <(echo "$theirs") | sed '/^$/d')
   if [[ -n $new ]]; then
-    git reset -q --hard "$before"
     handoff "$dir" "after merging $behind upstream commits these tests fail that pass upstream: $(paste -sd, - <<<"$new")"
+    return 1
+  fi
+  cd "$dir"
+  if [[ $(git branch --show-current) != addison ]] || ! git merge -q --ff-only "$merged"; then
+    handoff "$dir" "the merge of $behind upstream commits passed its tests but addison moved or isn't checked out, so it couldn't fast-forward"
     return 1
   fi
   echo merged
