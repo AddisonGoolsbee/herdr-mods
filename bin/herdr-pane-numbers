@@ -1,0 +1,60 @@
+#!/usr/bin/python3 -I
+"""Canonical pane numbers for Herdr: each terminal pane keeps a small number for as long as it lives.
+
+herdr-pane-numbers         print {terminal: number} as JSON, numbering new panes first
+herdr-pane-numbers N       print the terminal numbered N
+
+A new pane takes the lowest free number, in layout order, and a closed pane's number is freed. Panes on a
+machine missing from `herdr-ui ls` (offline) keep theirs. The glow-pane header shows the number before the
+name, and Mouthpiece's "chord pane N" focuses it. The map is ~/.local/state/herdr-pane-numbers.json.
+"""
+import fcntl
+import json
+import os
+import subprocess
+import sys
+
+home = os.path.expanduser("~")
+path = f"{home}/.local/state/herdr-pane-numbers.json"
+os.makedirs(os.path.dirname(path), exist_ok=True)
+
+listed = json.loads(subprocess.run([f"{home}/agent-config/bin/herdr-ui", "ls"], capture_output=True, text=True, check=True).stdout)
+machines = set()
+order = []
+for space in listed["spaces"]:
+    machine = space.get("machine") or ""
+    machines.add(machine)
+    for tab in space["tabs"]:
+        for t in tab["terminals"]:
+            address = t["terminal"] if not machine or "/" in t["terminal"] else f"{machine}/{t['terminal']}"
+            if address not in order:
+                order.append(address)
+
+with open(f"{path}.lock", "w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        with open(path) as f:
+            numbers = json.load(f)
+    except FileNotFoundError:
+        numbers = {}
+    numbers = {t: n for t, n in numbers.items() if t in order or (t.split("/")[0] if "/" in t else "") not in machines}
+    used = set(numbers.values())
+    for address in order:
+        if address not in numbers:
+            n = 1
+            while n in used:
+                n += 1
+            numbers[address] = n
+            used.add(n)
+    numbers = dict(sorted(numbers.items(), key=lambda item: item[1]))
+    with open(f"{path}.tmp", "w") as f:
+        json.dump(numbers, f, indent=1)
+    os.replace(f"{path}.tmp", path)
+
+if len(sys.argv) > 1:
+    match = [t for t, n in numbers.items() if str(n) == sys.argv[1]]
+    if not match:
+        sys.exit(f"no pane numbered {sys.argv[1]}")
+    print(match[0])
+else:
+    print(json.dumps(numbers))
