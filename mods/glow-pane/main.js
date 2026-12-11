@@ -154,7 +154,7 @@ export default class Pane extends View {
   button(t, id, icon, command, args) {
     return div()
       .id(id)
-      .h_full().px(3).flex().items_center()
+      .h_full().flex_none().px(3).flex().items_center()
       .rounded(4)
       .text_color(t.dim)
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -198,6 +198,7 @@ export default class Pane extends View {
       .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
       .on_click(() => { run("pane.focus", { pane }); run("pane.restore", { pane }); })
       .when(needsAttention, el => el.child(div().absolute().inset_0().bg(t.blocked).opacity(0.45)))
+      .child(h_flex().flex_1().min_w(0).overflow_hidden().gap(8).items_center()
       .when(Boolean(pic), (el) => el.child(pic))
       .child(div().truncate().font_medium().text_color(t.foreground)
         .when(titled, el => el.flex_initial().min_w(0).font_semibold().tooltip(name))
@@ -212,12 +213,13 @@ export default class Pane extends View {
       .when(Boolean(at) && st !== "idle" && st !== "done", el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(elapsed(at))))
       .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
-      .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
-      .when(this.hovered, el => el
-        .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
-        .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
-        .child(this.button(t, `ph-m-${pane}`, "minimize", "pane.minimize", { pane }))
+      .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done))))
+      // Reversed so a narrow pane clips buttons from the left and the close button goes last.
+      .when(this.hovered, el => el.child(div().flex().flex_row_reverse().h_full().min_w(0).overflow_hidden().items_center()
+        .child(this.button(t, `ph-x-${pane}`, "close", "pane.close", { pane }))
         .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
-        .child(this.button(t, `ph-x-${pane}`, "close", "pane.close", { pane })));
+        .child(this.button(t, `ph-m-${pane}`, "minimize", "pane.minimize", { pane }))
+        .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
+        .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))));
   }
 }
