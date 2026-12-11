@@ -1,7 +1,7 @@
 #!/bin/bash
-# herdr-build publish     push ~/packages/herdr-app's addison branch to the public fork, build and install it, and pin
-#                         its commit in the shared layer
-# herdr-build             build and install the pinned commit on this Mac
+# herdr-build publish     push the addison branches of ~/packages/herdr-app and ~/workspace/herdr-core to their public forks,
+#                         build and install both, and pin their commits in the shared layer
+# herdr-build             build and install the pinned commits on this Mac
 # herdr-build --if-stale  the same, only when the export differs from what this Mac installed (post-sync runs this)
 # Every successful build ends by restarting Herdr.
 set -eEuo pipefail
@@ -12,6 +12,9 @@ DEV=$HOME/packages/herdr-app
 SRC=$HOME/.local/share/herdr-build/src
 STATE=$HOME/.local/state/herdr-build
 FORK=https://github.com/AddisonGoolsbee/herdr-app.git
+CORE_DEV=$HOME/workspace/herdr-core
+CORE_SRC=$HOME/.local/share/herdr-build/core-src
+CORE_FORK=https://github.com/AddisonGoolsbee/herdr-core.git
 BRANCH=addison
 IDENTITY="Herdr Local Signing"
 KEYCHAIN="$HOME/Library/Keychains/herdr-signing.keychain-db"
@@ -25,7 +28,7 @@ if [[ -z ${HERDR_BUILD_LOCKED:-} ]]; then
   exec env HERDR_BUILD_LOCKED=1 lockf -s -t 0 "$STATE/lock" "$0" "$@"
 fi
 
-stamp() { cat "$LAYER/commit"; }
+stamp() { cat "$LAYER/commit" "$LAYER/core-commit"; }
 notify() { osascript -e "display notification \"$1\" with title \"herdr-build\"" || true; }
 
 toolchains() {
@@ -37,16 +40,20 @@ toolchains() {
 # open hands its caller's environment to Herdr, so drop what only the build needs.
 # TCC keys ad-hoc signed apps to their cdhash, so every rebuild lost Full Disk Access. A stable self-signed identity keeps the grant.
 # Its own keychain with a fixed password, so codesign never asks for the login password.
-sign() {
+signed() {
   [[ -e $KEYCHAIN ]] || make_identity
   security unlock-keychain -p herdr "$KEYCHAIN"
   # codesign only finds identities in searched keychains, but a locked keychain in the search list prompts at login.
   local searched rc=0
   searched=($(security list-keychains -d user | tr -d '"' | grep -v '/herdr-signing\.keychain-db$'))
   security list-keychains -d user -s "${searched[@]}" "$KEYCHAIN"
-  codesign --force --keychain "$KEYCHAIN" --sign "$IDENTITY" "$HOME/Applications/Herdr.app" || rc=$?
+  codesign --force --keychain "$KEYCHAIN" --sign "$IDENTITY" "$@" || rc=$?
   security list-keychains -d user -s "${searched[@]}"
-  (( rc == 0 )) || return $rc
+  return $rc
+}
+
+sign() {
+  signed "$HOME/Applications/Herdr.app"
   # install-macos registered the ad hoc signature; launching against that fails with "Codesigning issue" (162).
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$HOME/Applications/Herdr.app"
 }
@@ -68,14 +75,56 @@ make_identity() {
 
 restart() { env -u RUSTUP_TOOLCHAIN -u HERDR_BUILD_LOCKED "$(dirname "$0")/herdr-restart"; }
 
+# Builds the core checkout in the current directory, signs it like the app (upstream accepts a self-signed local build only
+# in Addison's fork), installs it and restarts the core the planned way, so every terminal keeps running.
+install_core() {
+  git submodule update -q --init --recursive
+  cargo build --locked --release
+  local app="$PWD/target/release/Herdr Core.app" opts=(--options runtime --entitlements distribution/macos-entitlements.plist --identifier dev.herdr.core)
+  rm -rf "${app:?}"
+  sh scripts/mac-bundle target/release/herdr-core "$app"
+  signed "${opts[@]}" "$app/Contents/MacOS/herdr-core"
+  signed "${opts[@]}" "$app"
+  HERDR_RELEASES_URL=local "$app/Contents/MacOS/herdr-core" --hc-install-bundle "$app/Contents/MacOS/herdr-core" "$HOME/.local/bin/herdr-core"
+  sh scripts/restart-core.sh "$HOME/.local/bin/herdr-core"
+  git rev-parse HEAD > "$STATE/core-installed"
+  old_holders
+}
+
+# TCC keeps one code requirement per bundle id, so a holder still running another signature (the official build, before the
+# first switch) flips the core's grants with every Allow and the prompts never stop. Its terminals must be revived elsewhere
+# before it is killed, so this only reports it.
+old_holders() {
+  local req pid bad=()
+  req=$(codesign -d -r- "$HOME/.local/share/herdr-core/current" 2>&1 | sed -n 's/^designated => //p')
+  for pid in $(ps -axo pid=,command= | awk '$2 ~ /\/herdr-core$/ && $3 == "hold" {print $1}'); do
+    codesign -v -R="$req" "$pid" || bad+=("$pid")
+  done
+  (( ${#bad[@]} == 0 )) && return
+  echo "herdr-build: herdr-core holders ${bad[*]} run another signature; revive their sessions, then stop them" >&2
+  notify "herdr-core holders ${bad[*]} still run the old signature. Revive their sessions, then stop them, or Documents prompts will loop."
+}
+
+publish_core() {
+  cd "$CORE_DEV"
+  [[ $(git branch --show-current) == "$BRANCH" ]] || { echo "herdr-build: publish herdr-core from the $BRANCH branch" >&2; exit 1; }
+  [[ -z $(git status --porcelain --untracked-files=no) ]] || { echo "herdr-build: commit everything in $CORE_DEV first" >&2; exit 1; }
+  git fetch -q fork
+  git log -p --cc --author=AddisonGoolsbee HEAD --not --remotes=fork | "$(dirname "$0")/public-check"
+  git push -q fork "$BRANCH"
+  [[ $(cat "$STATE/core-installed" 2>/dev/null) == $(git rev-parse HEAD) ]] || install_core
+  git rev-parse HEAD > "$LAYER/core-commit"
+}
+
 publish() {
+  toolchains
+  publish_core
   cd "$DEV"
   [[ $(git branch --show-current) == "$BRANCH" ]] || { echo "herdr-build: publish from the $BRANCH branch" >&2; exit 1; }
   [[ -z $(git status --porcelain --untracked-files=no) ]] || { echo "herdr-build: commit everything in $DEV first" >&2; exit 1; }
   git fetch -q fork
   git log -p --cc --author=AddisonGoolsbee HEAD --not --remotes=fork | "$(dirname "$0")/public-check"
   git push -q fork "$BRANCH"
-  toolchains
   bash scripts/install-macos
   sign
   mkdir -p "$LAYER"
@@ -93,13 +142,21 @@ install() {
   fi
   echo "$(date '+%F %T') building $s"
   trap 'echo "$s" > "$STATE/failed"; notify "Herdr build failed, see ~/Library/Logs/herdr-build.log"' ERR
+  toolchains
+  if [[ $(cat "$STATE/core-installed" 2>/dev/null) != $(cat "$LAYER/core-commit") ]]; then
+    [[ -d $CORE_SRC/.git ]] || git clone -q "$CORE_FORK" "$CORE_SRC"
+    cd "$CORE_SRC"
+    git fetch -q origin "$BRANCH"
+    git checkout -q -f --detach "$(cat "$LAYER/core-commit")"
+    git clean -fdq
+    install_core
+  fi
   [[ -d $SRC/.git ]] || git clone -q "$FORK" "$SRC"
   cd "$SRC"
   git fetch -q origin "$BRANCH"
   git checkout -q -f --detach "$(cat "$LAYER/commit")"
   git clean -fdq
   git submodule update -q --init --recursive
-  toolchains
   bash scripts/install-macos
   sign
   echo "$s" > "$STATE/installed"

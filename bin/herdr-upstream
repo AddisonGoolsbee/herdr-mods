@@ -1,46 +1,61 @@
 #!/bin/bash
-# Weekly: merge upstream Herdr into the addison branch, test it, and publish. A conflict or a failing test leaves the
-# branch as it was and opens a Claude in a new Herdr space to finish the merge. Run by LaunchAgent com.adgoolsb.herdr-upstream.
+# Weekly: merge upstream Herdr into the addison branches of the app and the core, test them, and publish. A conflict or a
+# new failing test leaves that branch as it was and opens a Claude in a new Herdr space to finish the merge.
+# Run by LaunchAgent com.adgoolsb.herdr-upstream.
 set -euo pipefail
 [[ $(cat "$HOME/config/host") == personal-mac ]] || exit 0
-DEV=$HOME/packages/herdr-app
 PATH=$(env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh /bin/zsh -lic 'print -r -- "$PATH"' </dev/null | tail -n1)
 export PATH
-log() { echo "$(date '+%F %T') $1"; }
+log() { echo "$(date '+%F %T') $1" >&2; }
 notify() { osascript -e "display notification \"$1\" with title \"herdr-upstream\"" || true; }
 
 handoff() {
-  log "$1, handing off to Claude"
-  local task="Herdr's weekly upstream merge stopped: $1. In ~/packages/herdr-app on branch addison, merge upstream/master (a merge commit, never a rebase), following the Building Herdr section of ~/agent-config/context/herdr.md. Where upstream now has a feature one of Addison's commits also added, keep his and adapt it, unless upstream's is a strict superset with the same command names and arguments and nothing that uses his breaks; then take upstream's, delete his, and update every caller (search ~/config, ~/Documents/coding and ~/.config/herdr-app*). Get cargo test --release passing apart from failures upstream/master has on its own, then run herdr-build publish and report what changed."
-  "$HOME/agent-config/bin/herdr-ui" do space.new "$(jq -cn --arg t "$task" --arg c "$HOME/.local/bin/ai-claude" --arg f "$DEV" '{name: "herdr upstream", folder: $f, argv: [$c], task: $t, focus: false}')" \
-    || notify "Herdr upstream merge needs a Claude: $1"
+  local dir=$1 why=$2
+  log "$dir: $why, handing off to Claude"
+  local task="Herdr's weekly upstream merge stopped in $dir: $why. On branch addison there, merge upstream/master (a merge commit, never a rebase), following the Building Herdr section of ~/agent-config/context/herdr.md. Where upstream now has a feature one of Addison's commits also added, keep his and adapt it, unless upstream's is a strict superset with the same command names and arguments and nothing that uses his breaks; then take upstream's, delete his, and update every caller (search ~/config, ~/Documents/coding and ~/.config/herdr-app*). Get cargo test --release passing apart from failures upstream/master has on its own, then run herdr-build publish and report what changed."
+  "$HOME/agent-config/bin/herdr-ui" do space.new "$(jq -cn --arg t "$task" --arg c "$HOME/.local/bin/ai-claude" --arg f "$dir" '{name: "herdr upstream", folder: $f, argv: [$c], task: $t, focus: false}')" \
+    || notify "Herdr upstream merge needs a Claude in $dir: $why"
 }
 
-cd "$DEV"
-[[ $(git branch --show-current) == addison && -z $(git status --porcelain --untracked-files=no) ]] \
-  || { log "skipped: $DEV is not a clean addison checkout"; exit 0; }
-git remote get-url upstream >/dev/null 2>&1 || git remote add upstream https://github.com/herdrdev/herdr-app.git
-git fetch -q upstream
-behind=$(git rev-list --count HEAD..upstream/master)
-(( behind > 0 )) || { log "up to date"; exit 0; }
-log "merging $behind upstream commits"
-before=$(git rev-parse HEAD)
-if ! git merge -q --no-edit upstream/master; then
-  git merge --abort
-  handoff "merging $behind upstream commits conflicts"
-  exit 0
-fi
-export PATH="$(mise where zig@0.16.0)/bin:$PATH" RUSTUP_TOOLCHAIN=1.98.1
 failures() { cargo test --release 2>&1 | sed -n 's/^test \(.*\) \.\.\. FAILED$/\1/p' | sort; }
-mine=$(failures)
-git checkout -q --detach upstream/master
-theirs=$(failures)
-git checkout -q addison
-new=$(comm -23 <(echo "$mine") <(echo "$theirs") | sed '/^$/d')
-if [[ -n $new ]]; then
-  git reset -q --hard "$before"
-  handoff "after merging $behind upstream commits these tests fail that pass upstream: $(paste -sd, - <<<"$new")"
-  exit 0
-fi
+
+# Merges and tests one checkout; prints "merged" when it took new upstream commits.
+merge() {
+  local dir=$1 upstream=$2
+  cd "$dir"
+  [[ $(git branch --show-current) == addison && -z $(git status --porcelain --untracked-files=no) ]] \
+    || { log "$dir: skipped, not a clean addison checkout"; return 1; }
+  git remote get-url upstream >/dev/null 2>&1 || git remote add upstream "$upstream"
+  git fetch -q upstream
+  local behind before mine theirs new
+  behind=$(git rev-list --count HEAD..upstream/master)
+  (( behind > 0 )) || { log "$dir: up to date"; return 0; }
+  log "$dir: merging $behind upstream commits"
+  before=$(git rev-parse HEAD)
+  if ! git merge -q --no-edit upstream/master; then
+    git merge --abort
+    handoff "$dir" "merging $behind upstream commits conflicts"
+    return 1
+  fi
+  git submodule update -q --init --recursive
+  mine=$(failures)
+  git checkout -q --detach upstream/master
+  git submodule update -q --init --recursive
+  theirs=$(failures)
+  git checkout -q addison
+  git submodule update -q --init --recursive
+  new=$(comm -23 <(echo "$mine") <(echo "$theirs") | sed '/^$/d')
+  if [[ -n $new ]]; then
+    git reset -q --hard "$before"
+    handoff "$dir" "after merging $behind upstream commits these tests fail that pass upstream: $(paste -sd, - <<<"$new")"
+    return 1
+  fi
+  echo merged
+}
+
+export PATH="$(mise where zig@0.16.0)/bin:$PATH" RUSTUP_TOOLCHAIN=1.98.1
+core=$(merge "$HOME/workspace/herdr-core" https://github.com/herdrdev/herdr-core.git) || exit 0
+app=$(merge "$HOME/packages/herdr-app" https://github.com/herdrdev/herdr-app.git) || exit 0
+[[ $core == *merged* || $app == *merged* ]] || exit 0
 log "merged and tested, publishing"
 "$HOME/agent-config/bin/herdr-build" publish
