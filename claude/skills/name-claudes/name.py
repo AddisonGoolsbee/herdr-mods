@@ -7,7 +7,7 @@ sys.path.insert(0, HERE)
 from rename import rename
 
 SELF = os.environ.get("HC_TERMINAL_ID")
-NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 .\-]{0,29}$")
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._\-]{0,29}$")
 SYSTEM = """You name Claude Code sessions shown as panes in a terminal multiplexer. Reply with only the name: one to three words saying what the work is, the shorter the better. Lowercase, except acronyms and version numbers. No quotes and no punctuation other than . and -.
 Examples of good names: ios CI, xcode 27.1, promo, nintendo switch, triple review, flaky tests, disk cleanup."""
 

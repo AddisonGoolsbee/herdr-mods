@@ -1,7 +1,7 @@
 // Workspace spaces: stable colored avatars, worktrees under their checkout,
 // grouped by machine when more than one is known. After a space's name, the repo
 // its first terminal is in now, only where unusual: branch, ahead/behind. Agent state lives in the agents list, not here. Click to
-// switch, right-click for its menu, drag to reorder.
+// switch, right-click for its menu, drag to reorder. Machine headers drag too.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -65,6 +65,8 @@ export default class Spaces extends View {
     this.drag = null;
     this.machines = [];
     this.machineNames = new Map();
+    this.hostOrder = [];
+    this.machineDrag = null;
     this.reconnecting = JSON.parse(localStorage.getItem("machines.reconnecting") ?? "{}");
     for (const state of Object.values(this.reconnecting)) state.busy = false;
     this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]"));
@@ -144,8 +146,26 @@ export default class Spaces extends View {
       const hosts = inventory ? JSON.parse(inventory).hosts.filter(h => h.herdr) : [];
       if (hosts.length && !this.hostname) this.hostname = (await exec("hostname", ["-s"])).stdout.trim();
       this.machineNames = new Map(hosts.map(h => [h.hostname === this.hostname ? null : h.herdr, h.name]));
+      this.hostOrder = hosts.map(h => h.hostname === this.hostname ? null : h.herdr);
       cx.notify();
     });
+  }
+
+  // The order dragged into place, then the rest in hosts.json order.
+  machineOrder(names) {
+    const rank = m => { const i = this.hostOrder.indexOf(m); return i === -1 ? this.hostOrder.length : i; };
+    const byHosts = [...names].sort((a, b) => rank(a) - rank(b));
+    const saved = (shared("machines.order") ?? []).filter(m => names.includes(m));
+    return [...saved, ...byHosts.filter(m => !saved.includes(m))];
+  }
+
+  dropMachine() {
+    const d = this.machineDrag;
+    this.machineDrag = null;
+    if (!d || d.over === d.m || !this.machineList?.includes(d.over)) return;
+    const list = this.machineList, order = list.filter(k => k !== d.m);
+    order.splice(order.indexOf(d.over) + (list.indexOf(d.m) < list.indexOf(d.over) ? 1 : 0), 0, d.m);
+    setShared("machines.order", order);
   }
 
   machineName(id) {
@@ -347,7 +367,9 @@ export default class Spaces extends View {
     };
     const loadingRow = m => h_flex().id(`machine-loading-${m ?? "local"}`).h(20).flex_none().px(3).items_center().text_size(12).text_color(t.dim).child("Loading…");
     if (!remote.length) return loading(null) && !rows.length ? [loadingRow(null)] : rows.map(draw);
-    const machineNames = [null, ...remote];
+    const machineNames = this.machineOrder([null, ...remote]);
+    this.machineList = machineNames;
+    const drag = this.machineDrag;
     return machineNames.flatMap((m) => {
       const mine = rows.filter((r) => (r.w.machine ?? null) === m);
       const repair = this.reconnecting[m];
@@ -358,7 +380,15 @@ export default class Spaces extends View {
       const folded = this.folded.has(m);
       const title = this.machineName(m);
       const status = connected || rebuilt || login || !machine ? null : this.lineStatus(machine);
-      const head = h_flex().id(`machine-${m ?? "local"}`).h(20).flex_none().px(3).gap(4).items_center().overflow_hidden().text_size(11).font_semibold().text_color(t.muted)
+      const head = h_flex().relative().id(`machine-${m ?? "local"}`).h(20).flex_none().px(3).gap(4).items_center().overflow_hidden().text_size(11).font_semibold().text_color(t.muted)
+        .when(drag?.m === m && drag.over !== m, el => el.opacity(0.5))
+        .when(Boolean(drag) && drag.over === m && drag.m !== m, el => el.child(div().absolute().left(0).right(0).h(2).bg(t.accent)
+          .map(line => machineNames.indexOf(drag.m) < machineNames.indexOf(m) ? line.bottom(0) : line.top(0))))
+        .on_mouse_down("left", () => { this.machineDrag = { m, over: m }; })
+        .on_mouse_move((_e, cx) => {
+          const d = this.machineDrag;
+          if (d && d.over !== m) { d.over = m; cx.notify(); }
+        })
         .tooltip(login ? `${title} needs a login: run ${login}` : m ? `${title} · ${connected ? "connected" : (machine?.state ?? "asleep").replace(/_/g, " ")}` : title)
         .cursor_pointer().hover(s => s.bg(t.hover))
         .on_click((_e, cx) => {
@@ -542,7 +572,7 @@ export default class Spaces extends View {
         .child(div().id("space-new").size(22).flex_none().flex().items_center().justify_center().rounded(4).tooltip("New space").hover(s => s.bg(t.hover).text_color(t.foreground))
           .on_click(() => run("space.new")).child(svg("mods/workspace-chrome/plus.svg").size(14))))
       .child(v_flex().flex_1().min_h(0).px(2).overflow_y_scrollbar().mode("scrolling")
-        .on_mouse_up("left", (_e, cx) => { this.drag = null; cx.notify(); })
+        .on_mouse_up("left", (_e, cx) => { this.dropMachine(); this.drag = null; cx.notify(); })
         .when(starred.length > 0, el => el
           .child(div().h(16).flex_none().px(3).text_size(11).font_semibold().text_color(t.muted).child("Starred"))
           .children(starred.map((w, i) => this.row({ w, i }, t, collapsed, true, true)))

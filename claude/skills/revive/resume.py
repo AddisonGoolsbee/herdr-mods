@@ -77,7 +77,7 @@ def herdr_terminals():
     deadline = time.time() + SETTLE_WINDOW
     while True:
         with ThreadPoolExecutor() as ex:
-            terms = list(ex.map(lambda t: hc("get", t["address"]), hc("ls")["terminals"]))
+            terms = list(ex.map(lambda t: hc("get", t["address"]), [t for t in hc("ls")["terminals"] if "/" not in t["address"]]))
         if all(t.get("foreground") for t in terms) or time.time() > deadline:
             return terms
         time.sleep(0.5)

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-import glob, json, os, subprocess, sys
+import glob, json, os, re, subprocess, sys
 
 HOME = os.path.expanduser("~")
+HC_SEND = re.compile(r"^<hc from=\"[^\"]*\">(.*)</hc>$", re.S)
 
 
 def run(*cmd):
@@ -46,6 +47,9 @@ def prompts(session_id):
         if e.get("type") != "user" or e.get("isMeta") or e.get("isSidechain"):
             continue
         t = text_of(e.get("message", {}).get("content", "")).strip()
+        m = HC_SEND.match(t)
+        if m:
+            t = m.group(1).strip()
         if not t or t.startswith(("<", "This session is being continued", "IMPORTANT:")) or "tool_use_id" in t:
             continue
         out.append(t[:400])

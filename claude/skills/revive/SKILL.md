@@ -23,6 +23,8 @@ The script reads every live terminal with `hc ls` and `hc get`. Any `hc` call st
 
 LaunchAgent `com.adgoolsb.herdr-revive` (template in `~/config/shared/launchd`, log `~/Library/Logs/herdr-revive.log`) runs `resume.py --apply` once at login. It does not run when herdr-core restarts without a login.
 
+The script only handles terminals on the machine it runs on (addresses without a `machine/` prefix), because it judges liveness from local `sessions/<pid>.json` files and local transcripts. On a dev desktop the `@reboot` crontab entry `herdr-boot` revives that box's terminals. To revive a remote machine by hand, run the script there: `ssh <host> python3 -I ~/agent-config/skills/revive/resume.py --apply`.
+
 ## iTerm (only with `--iterm`)
 
 iTerm2 restores pane titles after a restart, and Claude sets each pane's title to the session title (for example "✳ ftms email (-zsh)"). The script matches that title to the `custom-title` / `ai-title` records in `~/.claude/projects/*/*.jsonl` and types `cd <cwd> && c --resume <id>` (`c` is the zshrc alias for `claude --allow-dangerously-skip-permissions`) into each pane with AppleScript `write text`.
@@ -58,7 +60,8 @@ Report `SKIP` lines that need the user, grouped:
 - `not resumed, the terminal is running <program>`: the label is there but something else holds the terminal. Say so.
 - `not resumed, the terminal has no program yet`: herdr-core had not started its shell within 30s. Run it again.
 - `has no transcript`: the session ran with transcript saving off (inherited `CLAUDE_CODE_CHILD_SESSION`). Say so.
-- `cwd missing`: the directory is gone or not mounted (for example /Volumes/workspace). Say so.
+- `cwd missing`: the directory is gone or not mounted (for example /Volumes/workspace). Say so. A Codex session whose recorded folder doesn't exist on this machine (one moved from a Mac with move-space) resumes in its terminal's own folder instead.
+- Codex sessions started before the codex label hook (2026-12-08) have no `codex.session` label and show as `no session label`. Tie one to its terminal from evidence (an earlier `hc send <t> ... resume <id>`, the terminal's herdr-flag state text found in a rollout, matching creation times), resume it, and set the label with `hc label <t> codex.session=<id>`. On December 9, 2026 Cloud 1's t17j and t18j needed this.
 - `ambiguous: <ids>` (iTerm): several transcripts tied on screen text, or several panes matched one session. Show the candidates with their transcript mtime, line count and last prompt (the `last-prompt` record), and ask which one. Do not guess.
 - `no transcript matches the title, screen text, or pane start time` (iTerm): a "✳ Claude Code" pane no matcher placed. Investigate before reporting it. Dump the pane (`contents of s`), look at transcripts in its directory active after its `creationTimeString`, and if you find a new reliable signal, add it to `resume.py` and to this doc.
 - `no Claude title` (iTerm): a plain shell, ignore it.

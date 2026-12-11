@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Pane sizes in Herdr. `herdr-equalize` evens every split once. `herdr-equalize --watch` keeps each split's sizes when a pane joins or leaves it: a new pane gets its siblings' average size, the rest keep their sizes relative to each other. A fixed px child (a minimized pane) is never resized or counted in the average. A child that wraps or unwraps an old one (a split across the axis, or closing one of two) keeps the old child's size."""
+"""Pane sizes in Herdr. `herdr-equalize` evens every split once. `herdr-equalize --watch` keeps each split's sizes when a pane joins or leaves it: a new pane gets its siblings' average size, the rest keep their sizes relative to each other. A fixed px child (a minimized pane) is never resized or counted in the average. A child that wraps or unwraps an old one (a split across the axis, or closing one of two) keeps the old child's size. Hidden children are ignored: Herdr keeps a closed pane in the tab as a hidden 0 px reservation for its 60 s undo window."""
 import json, subprocess, sys
 
 DOC = "herdr-app"
@@ -51,9 +51,13 @@ def all_splits(value):
     return out
 
 
+def shown(node):
+    return [k for k in node.get("children", []) if not k.get("hidden")]
+
+
 def ids_of(node):
     out = {node["id"]}
-    for k in node.get("children", []):
+    for k in shown(node):
         out |= ids_of(k)
     return out
 
@@ -76,19 +80,19 @@ def set_weights(node, weights):
 
 
 def even(found, prior):
-    return [[None if fixed(k) else 1.0 for k in n["children"]] for n in found.values()], list(found.values())
+    return [[None if fixed(k) or k.get("hidden") else 1.0 for k in n["children"]] for n in found.values()], list(found.values())
 
 
 def keep_sizes(found, prior):
     nodes, weights = [], []
     for sid, n in found.items():
         before = prior.get(sid)
-        ids = [k["id"] for k in n["children"]]
+        ids = [k["id"] for k in shown(n)]
         if before is None or set(before) == set(ids):
             continue
         gone = [old for i, old in before.items() if i not in ids]
         kept = {}
-        for k in n["children"]:
+        for k in shown(n):
             if fixed(k):
                 continue
             if k["id"] in before:
@@ -99,10 +103,10 @@ def keep_sizes(found, prior):
             same = next((old for old in gone if old[1] & inside), None)
             if same and same[0] is not None:
                 kept[k["id"]] = same[0]
-        known = [kept[k["id"]] for k in n["children"] if k["id"] in kept]
+        known = [kept[k["id"]] for k in shown(n) if k["id"] in kept]
         avg = sum(known) / len(known) if known else 1.0
         nodes.append(n)
-        weights.append([None if fixed(k) else kept.get(k["id"], avg) for k in n["children"]])
+        weights.append([None if fixed(k) or k.get("hidden") else kept.get(k["id"], avg) for k in n["children"]])
     return weights, nodes
 
 
@@ -127,7 +131,7 @@ def apply(core, rule, prior):
 
 
 def sizes(found):
-    return {sid: {k["id"]: (weight(k), ids_of(k)) for k in n["children"]} for sid, n in found.items()}
+    return {sid: {k["id"]: (weight(k), ids_of(k)) for k in shown(n)} for sid, n in found.items()}
 
 
 def main():

@@ -5,7 +5,7 @@ description: "Name unnamed Herdr Claudes by task in user's style; never rename u
 
 # Name Claudes
 
-The hcron job `name-claudes` runs this every 30 minutes, so it usually has nothing to do.
+Claude Code auto titles a session (`nameSource: auto`), which sets the Herdr pane header but not the label on the prompt border; only a `/rename` name shows there. The Stop hook `hooks/claude-auto-name.py` runs `name-one.py` for the session that just finished a turn, so a Claude gets a `/rename` name seconds after its first reply. The hcron job `name-claudes` runs this every 30 minutes as a sweep, so it usually has nothing to do.
 
 1. Run it:
    ```bash
