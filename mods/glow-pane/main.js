@@ -45,6 +45,29 @@ function refreshClaude(cx) {
   });
 }
 
+// Canonical pane numbers from ~/agent-config/bin/herdr-pane-numbers, shown before the name. Headers read its file
+// at most once a second, and run it when a pane has no number yet.
+const numbering = { at: 0, running: false };
+
+function refreshNumbers(cx) {
+  const now = Date.now();
+  if (now - numbering.at < 1000) return;
+  numbering.at = now;
+  cx.spawn(async () => {
+    let numbers = {};
+    try {
+      numbers = JSON.parse(await fs.readFile(`${home()}/.local/state/herdr-pane-numbers.json`, "utf8"));
+    } catch {}
+    if (panes().some((p) => p.terminal && !(p.terminal in numbers)) && !numbering.running) {
+      numbering.running = true;
+      const r = await exec(`${home()}/agent-config/bin/herdr-pane-numbers`, []);
+      numbering.running = false;
+      if (r.code === 0) numbers = JSON.parse(r.stdout);
+    }
+    if (JSON.stringify(numbers) !== JSON.stringify(shared("pane.numbers") ?? {})) setShared("pane.numbers", numbers);
+  });
+}
+
 const hosts = { loading: false };
 
 function loadHosts(cx) {
@@ -142,8 +165,9 @@ export default class Pane extends View {
   init(_props, cx) {
     this.hovered = false;
     refreshClaude(cx);
+    refreshNumbers(cx);
     loadHosts(cx);
-    cx.timer.every(3000, (cx) => refreshClaude(cx));
+    cx.timer.every(3000, (cx) => { refreshClaude(cx); refreshNumbers(cx); });
     cx.timer.every(30000, (cx) => cx.notify());
   }
 
@@ -183,6 +207,8 @@ export default class Pane extends View {
     const at = st === "working" && claude ? Date.parse(claude.prompt) || null
       : st && p.terminal ? stateSince(cx, p.terminal, st) : null;
     const host = hostOf(p.terminal);
+    const number = (shared("pane.numbers") ?? {})[p.terminal];
+    if (p.terminal && number == null) refreshNumbers(cx);
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()
@@ -199,6 +225,7 @@ export default class Pane extends View {
       .on_click(() => { run("pane.focus", { pane }); run("pane.restore", { pane }); })
       .when(needsAttention, el => el.child(div().absolute().inset_0().bg(t.blocked).opacity(0.45)))
       .child(h_flex().flex_1().min_w(0).overflow_hidden().gap(8).items_center()
+      .when(number != null, (el) => el.child(div().flex_none().text_size(11).font_semibold().text_color(t.dim).child(String(number))))
       .when(Boolean(pic), (el) => el.child(pic))
       .child(div().truncate().font_medium().text_color(t.foreground)
         .when(titled, el => el.flex_initial().min_w(0).font_semibold().tooltip(name))
