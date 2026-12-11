@@ -193,7 +193,9 @@ install() {
   local s
   s=$(stamp)
   if [[ ${1:-} == --if-stale ]]; then
-    [[ $(cat "$STATE/installed" 2>/dev/null) == "$s" || $(cat "$STATE/failed" 2>/dev/null) == "$s" ]] && return
+    [[ $(cat "$STATE/installed" 2>/dev/null) == "$s" ]] && return
+    # A failure can be transient (network, a locked keychain), so try the same pin again after 6 hours.
+    [[ $(cat "$STATE/failed" 2>/dev/null) == "$s" && -n $(find "$STATE/failed" -mmin -360) ]] && return
   fi
   echo "$(date '+%F %T') building $s"
   trap 'echo "$s" > "$STATE/failed"; notify "Herdr build failed, see ~/Library/Logs/herdr-build.log"' ERR
