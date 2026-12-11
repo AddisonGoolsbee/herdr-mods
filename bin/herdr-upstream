@@ -36,7 +36,7 @@ merge() {
   cd "$wt"
   git checkout -q -f -B upstream-merge addison
   export CARGO_TARGET_DIR=$wt-target
-  if ! git merge -q --no-edit upstream/master; then
+  if ! git merge -q -m "chore: merge upstream/master" upstream/master; then
     git merge --abort
     handoff "$dir" "merging $behind upstream commits conflicts"
     return 1
@@ -61,8 +61,8 @@ merge() {
 }
 
 export PATH="$(mise where zig@0.16.0)/bin:$PATH" RUSTUP_TOOLCHAIN=1.98.1
-core=$(merge "$HOME/workspace/herdr-core" https://github.com/herdrdev/herdr-core.git) || exit 0
-app=$(merge "$HOME/packages/herdr-app" https://github.com/herdrdev/herdr-app.git) || exit 0
+core=$(merge "$HOME/workspace/herdr-core" https://github.com/herdrdev/herdr-core.git) || true
+app=$(merge "$HOME/packages/herdr-app" https://github.com/herdrdev/herdr-app.git) || true
 [[ $core == *merged* || $app == *merged* ]] || exit 0
 log "merged and tested, publishing"
 "$HOME/agent-config/bin/herdr-build" publish
