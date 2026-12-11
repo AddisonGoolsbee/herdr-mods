@@ -11,6 +11,7 @@ LAYER=$HOME/config/shared/herdr/build
 DEV=$HOME/packages/herdr-app
 SRC=$HOME/.local/share/herdr-build/src
 STATE=$HOME/.local/state/herdr-build
+STAGED=$STATE/core-staged
 FORK=https://github.com/AddisonGoolsbee/herdr-app.git
 CORE_DEV=$HOME/workspace/herdr-core
 CORE_SRC=$HOME/.local/share/herdr-build/core-src
@@ -25,7 +26,7 @@ PATH=$(env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh /bin/zsh 
 export PATH RUSTUP_TOOLCHAIN=1.98.1
 
 if [[ -z ${HERDR_BUILD_LOCKED:-} ]]; then
-  exec env HERDR_BUILD_LOCKED=1 lockf -s -t 0 "$STATE/lock" "$0" "$@"
+  exec env HERDR_BUILD_LOCKED=1 lockf -s -t "$([[ ${1:-} == --apply-staged-core ]] && echo 60 || echo 0)" "$STATE/lock" "$0" "$@"
 fi
 
 stamp() { cat "$LAYER/commit" "$LAYER/core-commit"; }
@@ -85,24 +86,66 @@ install_core() {
   sh scripts/mac-bundle target/release/herdr-core "$app"
   signed "${opts[@]}" "$app/Contents/MacOS/herdr-core"
   signed "${opts[@]}" "$app"
-  HERDR_RELEASES_URL=local "$app/Contents/MacOS/herdr-core" --hc-install-bundle "$app/Contents/MacOS/herdr-core" "$HOME/.local/bin/herdr-core"
-  sh scripts/restart-core.sh "$HOME/.local/bin/herdr-core"
+  local req bad
+  req=$(installed_req)
+  if [[ -n $req ]] && ! codesign -v -R="$req" "$app"; then
+    rm -rf "${STAGED:?}"
+    mkdir -p "$STAGED"
+    ditto "$app" "$STAGED/Herdr Core.app"
+    cp scripts/restart-core.sh "$STAGED/"
+    git rev-parse HEAD > "$STAGED/commit"
+    notify "Herdr Core is signed differently now, so it switches at your next restart, before any Claude starts."
+    return
+  fi
+  put_core "$app" scripts/restart-core.sh
   git rev-parse HEAD > "$STATE/core-installed"
-  old_holders
+  bad=$(old_holders)
+  [[ -z $bad ]] && return
+  echo "herdr-build: herdr-core holders $bad run another signature; revive their sessions, then stop them" >&2
+  notify "herdr-core holders $bad still run the old signature. Revive their sessions, then stop them, or Documents prompts will loop."
 }
 
-# TCC keeps one code requirement per bundle id, so a holder still running another signature (the official build, before the
-# first switch) flips the core's grants with every Allow and the prompts never stop. Its terminals must be revived elsewhere
-# before it is killed, so this only reports it.
+put_core() {
+  HERDR_RELEASES_URL=local "$1/Contents/MacOS/herdr-core" --hc-install-bundle "$1/Contents/MacOS/herdr-core" "$HOME/.local/bin/herdr-core"
+  sh "$2" "$HOME/.local/bin/herdr-core"
+}
+
+installed_req() { codesign -d -r- "$HOME/.local/share/herdr-core/current" 2>&1 | sed -n 's/^designated => //p'; }
+
+# TCC keeps one code requirement per bundle id, so a holder still running another signature flips the core's grants with
+# every Allow and the prompts never stop.
 old_holders() {
-  local req pid bad=()
-  req=$(codesign -d -r- "$HOME/.local/share/herdr-core/current" 2>&1 | sed -n 's/^designated => //p')
+  local req pid
+  req=$(installed_req)
   for pid in $(ps -axo pid=,command= | awk '$2 ~ /\/herdr-core$/ && $3 == "hold" {print $1}'); do
-    codesign -v -R="$req" "$pid" || bad+=("$pid")
+    codesign -v -R="$req" "$pid" || echo "$pid"
   done
-  (( ${#bad[@]} == 0 )) && return
-  echo "herdr-build: herdr-core holders ${bad[*]} run another signature; revive their sessions, then stop them" >&2
-  notify "herdr-core holders ${bad[*]} still run the old signature. Revive their sessions, then stop them, or Documents prompts will loop."
+  return 0
+}
+
+# Switching the signature live leaves every process started under the old core, orphans included, on the old signature,
+# and the prompts loop (2026-12-10). So a signature change waits for a reboot newer than the staging and a core whose
+# terminals run nothing but their shells; the herdr-revive LaunchAgent runs this at login before resuming anything.
+apply_staged_core() {
+  local boot pid shell bad
+  [[ -f $STAGED/commit ]] || return 0
+  boot=$(sysctl -n kern.boottime | sed -E 's/^\{ sec = ([0-9]+),.*/\1/')
+  (( boot > $(stat -f %m "$STAGED/commit") )) || return 0
+  for pid in $(ps -axo pid=,command= | awk '$2 ~ /\/herdr-core$/ && $3 == "hold" {print $1}'); do
+    for shell in $(pgrep -P "$pid"); do
+      pgrep -q -P "$shell" && { echo "herdr-build: terminal shell $shell is running something; the staged core waits" >&2; return 0; }
+    done
+  done
+  put_core "$STAGED/Herdr Core.app" "$STAGED/restart-core.sh"
+  bad=$(old_holders)
+  [[ -z $bad ]] || kill -TERM $bad
+  mv "$STAGED/commit" "$STATE/core-installed"
+  rm -rf "${STAGED:?}"
+  echo "$(date '+%F %T') herdr-build: switched to the staged core$([[ -n $bad ]] && echo ", stopped old holders $bad")"
+}
+
+core_current() {
+  [[ $(cat "$STATE/core-installed" 2>/dev/null) == "$1" || $(cat "$STAGED/commit" 2>/dev/null) == "$1" ]]
 }
 
 publish_core() {
@@ -112,7 +155,7 @@ publish_core() {
   git fetch -q fork
   git log -p --cc --author=AddisonGoolsbee HEAD --not --remotes=fork | "$(dirname "$0")/public-check"
   git push -q fork "$BRANCH"
-  [[ $(cat "$STATE/core-installed" 2>/dev/null) == $(git rev-parse HEAD) ]] || install_core
+  core_current "$(git rev-parse HEAD)" || install_core
   git rev-parse HEAD > "$LAYER/core-commit"
 }
 
@@ -143,7 +186,7 @@ install() {
   echo "$(date '+%F %T') building $s"
   trap 'echo "$s" > "$STATE/failed"; notify "Herdr build failed, see ~/Library/Logs/herdr-build.log"' ERR
   toolchains
-  if [[ $(cat "$STATE/core-installed" 2>/dev/null) != $(cat "$LAYER/core-commit") ]]; then
+  if ! core_current "$(cat "$LAYER/core-commit")"; then
     [[ -d $CORE_SRC/.git ]] || git clone -q "$CORE_FORK" "$CORE_SRC"
     cd "$CORE_SRC"
     git fetch -q origin "$BRANCH"
@@ -169,5 +212,6 @@ install() {
 case ${1:-} in
   publish) publish ;;
   ""|--if-stale) install "${1:-}" ;;
-  *) echo "usage: herdr-build [publish|--if-stale]" >&2; exit 2 ;;
+  --apply-staged-core) apply_staged_core ;;
+  *) echo "usage: herdr-build [publish|--if-stale|--apply-staged-core]" >&2; exit 2 ;;
 esac
