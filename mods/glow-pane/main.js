@@ -6,7 +6,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, machines, terminals, props, run, theme, home, appHome, layout, shared, setShared, exec, hc, readTextFile } from "herdr";
+import { panes, agents, machines, terminals, props, run, theme, home, appHome, layout, shared, setShared, exec, readTextFile } from "herdr";
 import * as fs from "fs/promises";
 
 const CLAUDE_COLORS = {
@@ -84,40 +84,6 @@ function loadHosts(cx) {
 function hostOf(terminal) {
   const machine = terminal?.includes("/") ? terminal.split("/")[0] : "";
   return (shared("glow-pane.hosts") ?? {})[machine] ?? machine;
-}
-
-// When each terminal entered its current status; done and idle count as one state.
-const SINCE_KEY = "glow-pane.since";
-const since = JSON.parse(window.localStorage.getItem(SINCE_KEY) ?? "{}");
-
-const pending = new Set();
-
-function save() {
-  window.localStorage.setItem(SINCE_KEY, JSON.stringify(since));
-}
-
-// hc's status_ms moves with every working message, so it only dates the quiet states.
-function stateSince(cx, terminal, status) {
-  const state = status === "done" ? "idle" : status;
-  const seen = since[terminal];
-  if (seen?.state === state && seen.at) return seen.at;
-  if (seen?.state !== state) {
-    since[terminal] = { state, at: seen ? Date.now() : null };
-    save();
-  }
-  if (state !== "working" && !pending.has(terminal)) {
-    pending.add(terminal);
-    cx.spawn(async () => {
-      const r = await hc(["get", terminal]);
-      pending.delete(terminal);
-      const ms = r.code === 0 ? JSON.parse(r.stdout).status_ms : null;
-      if (!ms || since[terminal]?.state !== state || since[terminal].at === ms) return;
-      since[terminal].at = ms;
-      save();
-      setShared("glow-pane.since", Date.now());
-    });
-  }
-  return since[terminal].at;
 }
 
 function elapsed(at) {
@@ -203,9 +169,8 @@ export default class Pane extends View {
     const pane = p.pane;
     const bottom = paneFrame(layout())?.header?.position === "bottom";
     const needsAttention = st === "blocked" || st === "error";
-    shared("glow-pane.since");
     const at = st === "working" && claude ? Date.parse(claude.prompt) || null
-      : st && p.terminal ? stateSince(cx, p.terminal, st) : null;
+      : agents().find((a) => a.address === p.terminal)?.since ?? null;
     const host = hostOf(p.terminal);
     const number = (shared("pane.numbers") ?? {})[p.terminal];
     if (p.terminal && number == null) refreshNumbers(cx);
