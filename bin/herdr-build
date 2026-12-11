@@ -144,6 +144,16 @@ apply_staged_core() {
   mv "$STAGED/commit" "$STATE/core-installed"
   rm -rf "${STAGED:?}"
   echo "$(date '+%F %T') herdr-build: switched to the staged core$([[ -n $bad ]] && echo ", stopped old holders $bad")"
+  check_core_grants
+}
+
+# A new signature loses every privacy grant. Documents, Desktop and the like ask again on first use, but Full Disk Access
+# never asks: reads just fail. So check it from a terminal of the new core and say how to grant it.
+check_core_grants() {
+  local tcc="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+  [[ $("$HOME/.local/bin/hc" run --no-notify --no-parent -- /bin/sh -c "head -c 1 '$tcc' >/dev/null 2>&1 && echo granted") == *granted* ]] && return
+  echo "herdr-build: Herdr Core has no Full Disk Access" >&2
+  notify "Herdr Core lost Full Disk Access with its new signature. Add ~/.local/share/herdr-core/current in System Settings > Privacy & Security > Full Disk Access."
 }
 
 core_current() {

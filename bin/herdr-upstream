@@ -13,7 +13,7 @@ handoff() {
   local dir=$1 why=$2
   log "$dir: $why, handing off to Claude"
   local task="Herdr's weekly upstream merge stopped in $dir: $why. On branch addison there, merge upstream/master (a merge commit, never a rebase), following the Building Herdr section of ~/agent-config/context/herdr.md. Where upstream now has a feature one of Addison's commits also added, keep his and adapt it, unless upstream's is a strict superset with the same command names and arguments and nothing that uses his breaks; then take upstream's, delete his, and update every caller (search ~/config, ~/Documents/coding and ~/.config/herdr-app*). Get cargo test --release passing apart from failures upstream/master has on its own, then run herdr-build publish and report what changed."
-  "$HOME/agent-config/bin/herdr-ui" do space.new "$(jq -cn --arg t "$task" --arg c "$HOME/.local/bin/ai-claude" --arg f "$dir" '{name: "herdr upstream", folder: $f, argv: [$c], task: $t, focus: false}')" \
+  "$HOME/agent-config/bin/herdr-ui" do space.new "$(jq -cn --arg t "$task" --arg c "$HOME/.local/bin/ai-claude" --arg f "$HOME" '{name: "herdr upstream", folder: $f, argv: [$c], task: $t, focus: false}')" \
     || notify "Herdr upstream merge needs a Claude in $dir: $why"
 }
 
