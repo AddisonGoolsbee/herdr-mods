@@ -19,11 +19,13 @@ herdr-core keeps a terminal across a reboot but replaces its lost program with a
 
 The script reads every live terminal with `hc ls` and `hc get`. Any `hc` call starts herdr-core when it is down, and a kept terminal is listed for about a second before its replacement shell runs, so the script waits up to 30s until every terminal has a foreground program. A terminal with a label, no `claude` on that session under its pid, and its own shell in the foreground (`foreground.pid == pid`) gets `cd <cwd> && [CLAUDE_CONFIG_DIR=<config>] $HOME/.local/bin/ai-claude --resume <id>` through `hc send`. The cwd is a recorded cwd in the transcript that encodes to its project folder. The script drops `HC_TERMINAL_ID` and `HC_SCOPE` from the environment for that call, because `hc send` from inside a Herdr terminal can wrap the text in `<hc from="...">` tags, which a shell can't run.
 
+Codex terminals carry `codex.session` from `~/agent-config/hooks/herdr-codex-label.py` (set on SessionStart, cleared on SessionEnd, which Codex skips when killed). A labeled terminal whose own shell is in the foreground gets `cd <cwd> && $HOME/.local/bin/ai-codex -c model_provider="<provider>" resume <id>`, with the cwd and provider from the rollout's first `session_meta` line under `~/.codex/sessions`. Codex refuses to resume a thread under another provider.
+
 ## Automatic
 
-LaunchAgent `com.adgoolsb.herdr-revive` (template in `~/config/shared/launchd`, log `~/Library/Logs/herdr-revive.log`) runs `resume.py --apply` once at login. It does not run when herdr-core restarts without a login.
+LaunchAgent `com.adgoolsb.herdr-revive` (template in `~/config/shared/launchd`, log `~/Library/Logs/herdr-revive.log`) runs `resume.py --apply` once at login. Neither it nor the `herdr-boot` cron entry below runs when herdr-core restarts without a login or reboot.
 
-The script only handles terminals on the machine it runs on (addresses without a `machine/` prefix), because it judges liveness from local `sessions/<pid>.json` files and local transcripts. On a dev desktop the `@reboot` crontab entry `herdr-boot` revives that box's terminals. To revive a remote machine by hand, run the script there: `ssh <host> python3 -I ~/agent-config/skills/revive/resume.py --apply`.
+The script only handles terminals on the machine it runs on (addresses without a `machine/` prefix), because it judges liveness from local `sessions/<pid>.json` files and local transcripts. On a dev desktop the `@reboot` crontab entry `~/agent-config/bin/herdr-boot` starts herdr-core and then revives that box's terminals (log `~/.local/state/herdr-boot.log`). To revive a remote machine by hand, run the script there: `ssh <host> python3 -I ~/agent-config/skills/revive/resume.py --apply`.
 
 ## iTerm (only with `--iterm`)
 

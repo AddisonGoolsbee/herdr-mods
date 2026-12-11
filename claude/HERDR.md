@@ -9,8 +9,8 @@ When the user asks you to open, start, reopen or resume a Claude or any other te
 Call the window through `$HOME/agent-config/bin/herdr-ui`, never bare `herdr-app`. It runs `herdr-app` on this machine when it has the app and on a laptop over ssh otherwise (remote Linux machines have no app). `$HOME/agent-config/bin/herdr-address` prints this pane's address as the window sees it, with the machine prefix on a remote machine (`box-1/t1cm`).
 
 1. Find your pane: `herdr-ui ls` lists every terminal with its `pane`; yours is the entry whose `terminal` equals `herdr-address`.
-2. Split it: `herdr-ui do pane.split '{"direction":"right","pane":"<your pane>","argv":[...]}'`. It prints the new `pane` and `terminal`.
-3. `pane.split` has no first-message argument. To give the new Claude a task, wait for its prompt with `hc wait <terminal>`, then `hc send <terminal> "<task>"`.
+2. Split it with a plain shell: `herdr-ui do pane.split '{"direction":"right","pane":"<your pane>"}'`. It prints the new `pane` and `terminal`. Start the program inside that shell with `hc send <terminal> "<command line>"`, for a Claude `$HOME/.local/bin/ai-claude --resume <id>`. Never pass the program as `argv`: a pane whose own program is the agent closes the moment that program exits, and Cmd+Shift+T cannot bring it back, because only panes a person closed are held for undo. On 2026-12-08 Addison quit a Claude resumed that way to reopen it and lost the pane.
+3. To give the new Claude a task, wait for its prompt with `hc wait <terminal>`, then `hc send <terminal> "<task>"`.
 
 Background helpers you run and read yourself stay as `hc run` sub-agents with no pane.
 
