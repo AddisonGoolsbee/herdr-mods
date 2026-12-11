@@ -76,10 +76,21 @@ make_identity() {
 
 restart() { env -u RUSTUP_TOOLCHAIN -u HERDR_BUILD_LOCKED "$(dirname "$0")/herdr-restart"; }
 
+# Cargo never removes artifacts of superseded dependency versions, so every pin left its build behind (6.9 GB, 2026-12-11).
+trim_target() {
+  [[ -d target ]] || return 0
+  local kb
+  kb=$(du -sk target | cut -f1)
+  (( kb > 5 * 1024 * 1024 )) || return 0
+  echo "herdr-build: $PWD/target is $((kb / 1024 / 1024)) GB, building from scratch"
+  rm -rf "${PWD:?}/target"
+}
+
 # Builds the core checkout in the current directory, signs it like the app (upstream accepts a self-signed local build only
 # in Addison's fork), installs it and restarts the core the planned way, so every terminal keeps running.
 install_core() {
   git submodule update -q --init --recursive
+  trim_target
   cargo build --locked --release
   local app="$PWD/target/release/Herdr Core.app" opts=(--options runtime --entitlements distribution/macos-entitlements.plist --identifier dev.herdr.core)
   rm -rf "${app:?}"
@@ -180,6 +191,7 @@ publish() {
   git fetch -q fork
   git log -p --cc --author=AddisonGoolsbee HEAD --not --remotes=fork | "$(dirname "$0")/public-check"
   git push -q fork "$BRANCH"
+  trim_target
   bash scripts/install-macos
   sign
   mkdir -p "$LAYER"
@@ -214,6 +226,7 @@ install() {
   git checkout -q -f --detach "$(cat "$LAYER/commit")"
   git clean -fdq
   git submodule update -q --init --recursive
+  trim_target
   bash scripts/install-macos
   sign
   echo "$s" > "$STATE/installed"
