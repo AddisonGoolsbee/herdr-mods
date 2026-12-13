@@ -11,9 +11,10 @@ data = json.load(sys.stdin)
 if data["hook_event_name"] == "SessionEnd":
     if data.get("reason") not in ("prompt_input_exit", "logout"):
         sys.exit(0)
-    labels = ["claude.session=", "claude.config="]
+    labels = ["claude.session=", "claude.config=", "claude.provider="]
 else:
-    labels = [f"claude.session={data['session_id']}", f"claude.config={os.environ.get('CLAUDE_CONFIG_DIR', '')}"]
+    labels = [f"claude.session={data['session_id']}", f"claude.config={os.environ.get('CLAUDE_CONFIG_DIR', '')}",
+              f"claude.provider={os.environ.get('AI_PROVIDER', '')}"]
 
 # The AIM sandbox blocks exec of setuid binaries, and macOS /bin/ps is setuid root.
 if sys.platform == "darwin":

@@ -22,6 +22,7 @@ LAUNCH_RE = re.compile(r"--resume\s*([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}
 HERDR_CLAUDE = "$HOME/.local/bin/ai-claude"
 HERDR_CODEX = "$HOME/.local/bin/ai-codex"
 CODEX_SESSIONS = os.path.expanduser(os.path.join(os.environ.get("CODEX_HOME", "~/.codex"), "sessions"))
+REQUESTED_RE = re.compile(r'"requestedModel":"([^"]+)"')
 TURN_RE = re.compile(r'"subtype":"turn_duration","durationMs":(\d+),.*?"timestamp":"([^"]+)"')
 STARTUP_WINDOW = 120
 SETTLE_WINDOW = 30
@@ -244,6 +245,22 @@ def codex_meta(sid):
     return meta["cwd"], meta.get("model_provider")
 
 
+def session_model(t):
+    last = None
+    with open(t["file"], errors="replace") as fh:
+        for line in fh:
+            if '"requestedModel"' in line and '"isSidechain":true' not in line:
+                m = REQUESTED_RE.search(line)
+                if m:
+                    last = m.group(1)
+    try:
+        default = json.load(open(os.path.join(t.get("config") or os.path.expanduser("~/.claude"), "settings.json"))).get("model", "")
+    except FileNotFoundError:
+        default = ""
+    # Transcripts drop the [1m] suffix, so naming the default model explicitly would lose its 1M context.
+    return None if last is None or last == default.removesuffix("[1m]") else last
+
+
 def local_ts(s, fmt):
     try:
         return time.mktime(datetime.datetime.strptime(s, fmt).timetuple())
@@ -338,7 +355,7 @@ def plan(iterm):
         elif sid not in by_sid:
             skipped.append((name, f"session {sid} has no transcript"))
         else:
-            final.append({"herdr": addr, "config": t["labels"].get("claude.config"), "name": name, "title": name, "via": "herdr label", **by_sid[sid]})
+            final.append({"herdr": addr, "config": t["labels"].get("claude.config"), "ai_provider": t["labels"].get("claude.provider"), "name": name, "title": name, "via": "herdr label", **by_sid[sid]})
     ready = []
     for t in final:
         if not t["cwd"] or not os.path.isdir(t["cwd"]):
@@ -352,17 +369,21 @@ def apply(targets, herdr):
     # hc wraps text sent from inside a Herdr terminal in <hc from=...> tags, which a shell cannot run.
     env = {k: v for k, v in os.environ.items() if k not in ("HC_TERMINAL_ID", "HC_SCOPE")}
     procs = []
+    with ThreadPoolExecutor() as ex:
+        models = dict(zip([t["sid"] for t in targets], ex.map(lambda t: None if t.get("codex") else session_model(t), targets)))
     for t in targets:
         cd = f"cd {shlex.quote(t['cwd'])} && "
+        model = f"--model {shlex.quote(models[t['sid']])} " if models[t["sid"]] else ""
         if t.get("codex"):
             # Codex refuses to resume a thread under a different model provider than it started with.
             provider = f"-c model_provider={shlex.quote(json.dumps(t['provider']))} " if t["provider"] else ""
             argv = ["hc", "send", t["herdr"], f"{cd}{HERDR_CODEX} {provider}resume {t['sid']}"]
         elif "herdr" in t:
             config = f"CLAUDE_CONFIG_DIR={shlex.quote(t['config'])} " if t["config"] else ""
-            argv = ["hc", "send", t["herdr"], f"{cd}{config}{HERDR_CLAUDE} --resume {t['sid']}"]
+            provider = f"AI_PROVIDER={shlex.quote(t['ai_provider'])} " if t["ai_provider"] else ""
+            argv = ["hc", "send", t["herdr"], f"{cd}{config}{provider}{HERDR_CLAUDE} {model}--resume {t['sid']}"]
         else:
-            cmd = f"{cd}c --resume {t['sid']}".replace("\\", "\\\\").replace('"', '\\"')
+            cmd = f"{cd}c {model}--resume {t['sid']}".replace("\\", "\\\\").replace('"', '\\"')
             argv = ["osascript", "-e", f'tell application "iTerm2"\n{find_session(t["uid"])}\ntell s to write text "{cmd}"\n{END_FIND}\nend tell']
         procs.append((t, subprocess.Popen(argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)))
     for t, p in procs:
