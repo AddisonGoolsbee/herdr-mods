@@ -2,7 +2,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, home, appHome, focused, window as herdrWindow, theme, settings, shared, setShared, panes, run } from "herdr";
 
-const PROFILE = `${home()}/agent-config/news-profile/profile.json`;
+const PROFILE = `${home()}/agent-config/news/news_profile.py`;
 const EVERY = 5 * 60000;
 const W = { agent: 22, tag: 34, title: 560, source: 110, cov: 26, age: 34, pts: 50, cmts: 44 };
 const GAP = 8, PX = 8;
@@ -28,12 +28,12 @@ const prompt = (p, i) => [
 
 const lastLine = s => (s || "").trim().split("\n").pop();
 const loadProfile = async () => {
-  const out = await exec("cat", [PROFILE]);
-  if (out.code !== 0) throw new Error(`no npanel profile: ${lastLine(out.stderr) || PROFILE}`);
+  const out = await exec("/usr/bin/python3", [PROFILE]);
+  if (out.code !== 0) throw new Error(`npanel profile: ${lastLine(out.stderr) || `exit ${out.code}`}`);
   return JSON.parse(out.stdout);
 };
 const edition = (p, urls) => exec("sh", ["-c", 'py=$1; shift; case $py in "~/"*) py=$HOME/${py#"~/"};; esac; exec "$py" "$HOME/agent-config/news/read_state.py" "$@"',
-  "news", p.python, "edition", ...urls], { on: p.feed_host, timeout: 60000 });
+  "news", p.python, "edition", ...urls], { ...(p.feed_host ? { on: p.feed_host } : {}), timeout: 60000 });
 const chrome = url => exec("open", ["-a", "Google Chrome", url]);
 const age = ts => {
   if (!ts) return "";
