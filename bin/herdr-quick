@@ -1,0 +1,123 @@
+#!/usr/bin/python3
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+HOME = Path.home()
+HC = str(HOME / '.local/bin/hc')
+SELF = str(Path(__file__).resolve())
+STATE = HOME / '.local/state/herdr-quick'
+AGENTS = ('claude', 'codex')
+TITLES = {'claude': 'Quick Claude', 'codex': 'Quick Codex'}
+QUIT = {'claude': '/exit', 'codex': '/quit'}
+INSTRUCTIONS = ('This is a quick task. Treat the first user message as the assignment. The user may close the view while you work. '
+                'Complete the task in one turn when possible. If you cannot complete it, start your final response with FAILED: '
+                'and a short reason. Finishing the turn closes this quick terminal.')
+
+
+def hc(*args):
+    return json.loads(subprocess.check_output([HC, *args, '--json'], text=True))
+
+
+def start(agent, role):
+    argv = [HC, 'run', '--json', '--bg', '--no-parent', '--no-notify', '--rm', '--name', f'quick-{agent}-{time.time_ns():x}',
+            '--label', f'quick={role}', '--label', f'quick.agent={agent}', '--cwd', str(HOME), '--', SELF, 'launch', agent]
+    return json.loads(subprocess.check_output(argv, text=True))['address']
+
+
+def reserve(agent):
+    STATE.mkdir(parents=True, exist_ok=True)
+    with (STATE / 'lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        spares = {}
+        for t in hc('ls')['terminals']:
+            if '/' in t['address'] or not (t.get('name') or '').startswith('quick-') or t['state'] != 'live':
+                continue
+            labels = hc('get', t['address'])['labels']
+            if labels.get('quick') == 'spare':
+                spares[labels.get('quick.agent')] = t['address']
+            elif agent and labels.get('quick') == 'used' and t.get('turn') == 0 and t.get('status') == 'idle':
+                quit_client(t['address'], labels.get('quick.agent'))
+        address = None
+        if agent in spares:
+            address = spares.pop(agent)
+            hc('label', address, 'quick=used')
+        elif agent:
+            address = start(agent, 'used')
+        for kind in AGENTS:
+            if kind not in spares:
+                start(kind, 'spare')
+    return address
+
+
+def wait_ready(address):
+    deadline = time.time() + 30
+    while not hc('get', address).get('status'):
+        if time.time() > deadline:
+            sys.exit(f'{address} never reported ready')
+        time.sleep(0.2)
+
+
+def quit_client(address, agent):
+    hc('keys', address, *QUIT[agent], 'enter')
+
+
+def close_after_turn(address, agent):
+    result = hc('wait', address, '--timeout', '45')
+    if result['reason'] == 'status' and result['status'] in ('done', 'idle'):
+        quit_client(address, agent)
+
+
+def finish(agent, message):
+    address = os.environ['HC_TERMINAL_ID']
+    if hc('get', address)['labels'].get('quick') != 'used':
+        return
+    message = (message or '').lstrip()
+    if message.startswith('FAILED:'):
+        subprocess.run(['osascript', '-e', 'on run argv', '-e', 'display notification (item 1 of argv) with title (item 2 of argv)',
+                        '-e', 'end run', message.removeprefix('FAILED:').strip()[:200], f'{TITLES[agent]} failed'], check=True)
+    subprocess.Popen([SELF, 'close-after-turn', address, agent], start_new_session=True, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def claude_plugin():
+    root = STATE / 'claude-plugin'
+    (root / '.claude-plugin').mkdir(parents=True, exist_ok=True)
+    (root / 'hooks').mkdir(exist_ok=True)
+    (root / '.claude-plugin/plugin.json').write_text(json.dumps({'name': 'herdr-quick'}))
+    hook = {'type': 'command', 'command': f"'{SELF}' claude-stop"}
+    (root / 'hooks/hooks.json').write_text(json.dumps({'hooks': {'Stop': [{'hooks': [hook]}]}}))
+    return str(root)
+
+
+def launch(agent):
+    if agent == 'codex':
+        args = ['-c', 'developer_instructions=' + json.dumps(INSTRUCTIONS), '-c', 'notify=' + json.dumps([SELF, 'codex-notify'])]
+    else:
+        args = ['--append-system-prompt', INSTRUCTIONS, '--plugin-dir', claude_plugin()]
+    os.execv('/bin/zsh', ['zsh', '-lic', f'"$HOME/.local/bin/ai-{agent}" "$@"', 'herdr-quick', *args])
+
+
+cmd, args = (sys.argv[1:2] or [''])[0], sys.argv[2:]
+if cmd == 'take' and args and args[0] in AGENTS:
+    address = reserve(args[0])
+    wait_ready(address)
+    print(address)
+elif cmd == 'spare':
+    reserve(None)
+elif cmd == 'launch' and args and args[0] in AGENTS:
+    launch(args[0])
+elif cmd == 'codex-notify':
+    event = json.loads(args[0])
+    if event['type'] == 'agent-turn-complete':
+        finish('codex', event.get('last-assistant-message'))
+elif cmd == 'claude-stop':
+    finish('claude', json.load(sys.stdin).get('last_assistant_message'))
+elif cmd == 'close-after-turn':
+    close_after_turn(args[0], args[1])
+else:
+    sys.exit('usage: herdr-quick take claude|codex | spare | launch claude|codex | codex-notify <event> | claude-stop')

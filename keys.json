@@ -22,7 +22,7 @@
     "cmd-alt-shift-down": "hyper-queue.down",
     "cmd-ctrl-enter": "hyper-queue.close",
     "cmd-shift-n": "window.new",
-    "cmd-ctrl-alt-shift-t": "mod.open:qcodex",
+    "cmd-ctrl-alt-shift-t": "mod.open:quick",
     "cmd-p": "mod.open:picker",
     "cmd-shift-p": "app.palette",
     "cmd-,": "app.settings",
