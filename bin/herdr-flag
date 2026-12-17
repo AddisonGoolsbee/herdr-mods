@@ -30,7 +30,7 @@ def notify_laptops(term, command):
     remote = 'PATH="$HOME/.local/bin:$PATH" "$HOME/agent-config/bin/herdr-flag" --terminal {} ' + REMOTE[command]
     calls = [
         subprocess.Popen(
-            ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'ControlPersist=no', h['ssh'], remote.format(shlex.quote(f'{machine}/{term}'))],
+            ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', h['ssh'], remote.format(shlex.quote(f'{machine}/{term}'))],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True,
         )
         for h in hosts if h.get('kind') == 'laptop' and h.get('herdr') and h.get('ssh')

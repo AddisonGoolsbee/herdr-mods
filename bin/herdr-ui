@@ -5,7 +5,7 @@ if [[ -d $HOME/.config/herdr-app ]]; then
 fi
 remote="PATH=\"\$HOME/.local/bin:\$PATH\" herdr-app$(printf ' %q' "$@")"
 for host in $(jq -r '.hosts[] | select(.kind == "laptop" and .herdr and .ssh) | .ssh' "$HOME/agent-config/hosts.json"); do
-  ssh -o BatchMode=yes -o ConnectTimeout=5 -o ControlPersist=no "$host" "$remote"
+  ssh -o BatchMode=yes -o ConnectTimeout=5 "$host" "$remote"
   rc=$?
   [[ $rc == 255 ]] || exit $rc
 done
