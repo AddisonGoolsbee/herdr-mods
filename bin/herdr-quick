@@ -33,15 +33,20 @@ def reserve(agent):
     STATE.mkdir(parents=True, exist_ok=True)
     with (STATE / 'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        spares = {}
+        started = json.loads((STATE / 'spares.json').read_text()) if (STATE / 'spares.json').exists() else {}
+        spares, live = {}, set()
         for t in hc('ls')['terminals']:
             if '/' in t['address'] or not (t.get('name') or '').startswith('quick-') or t['state'] != 'live':
                 continue
+            live.add(t['address'])
             labels = hc('get', t['address'])['labels']
+            kind = labels.get('quick.agent')
             if labels.get('quick') == 'spare':
-                spares[labels.get('quick.agent')] = t['address']
+                spares[kind] = t['address']
+                if started.get(kind, {}).get('address') == t['address'] and t.get('status'):
+                    started[kind]['ready'] = True
             elif agent and labels.get('quick') == 'used' and t.get('turn') == 0 and t.get('status') == 'idle':
-                quit_client(t['address'], labels.get('quick.agent'))
+                quit_client(t['address'], kind)
         address = None
         if agent in spares:
             address = spares.pop(agent)
@@ -49,16 +54,24 @@ def reserve(agent):
         elif agent:
             address = start(agent, 'used')
         for kind in AGENTS:
-            if kind not in spares:
-                start(kind, 'spare')
+            last = started.get(kind)
+            if kind in spares or (not agent and last and not last['ready'] and last['address'] not in live):
+                continue
+            started[kind] = {'address': start(kind, 'spare'), 'ready': False}
+        (STATE / 'spares.json').write_text(json.dumps(started))
     return address
 
 
-def wait_ready(address):
+def wait_ready(address, agent):
     deadline = time.time() + 30
-    while not hc('get', address).get('status'):
+    while True:
+        got = subprocess.run([HC, 'get', address, '--json'], capture_output=True, text=True)
+        if got.returncode:
+            sys.exit(f'{TITLES[agent]} exited while starting. Run `herdr-quick launch {agent}` in a terminal to see why.')
+        if json.loads(got.stdout).get('status'):
+            return
         if time.time() > deadline:
-            sys.exit(f'{address} never reported ready')
+            sys.exit(f'{TITLES[agent]} ({address}) did not start within 30 s')
         time.sleep(0.2)
 
 
@@ -105,7 +118,7 @@ def launch(agent):
 cmd, args = (sys.argv[1:2] or [''])[0], sys.argv[2:]
 if cmd == 'take' and args and args[0] in AGENTS:
     address = reserve(args[0])
-    wait_ready(address)
+    wait_ready(address, args[0])
     print(address)
 elif cmd == 'spare':
     reserve(None)
