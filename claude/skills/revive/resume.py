@@ -368,10 +368,29 @@ def plan(iterm):
 def apply(targets, herdr):
     # hc wraps text sent from inside a Herdr terminal in <hc from=...> tags, which a shell cannot run.
     env = {k: v for k, v in os.environ.items() if k not in ("HC_TERMINAL_ID", "HC_SCOPE")}
+    blocked = []
+    launcher = os.path.expanduser("~/packages/claude-stable/claude")
+    if sys.platform == "darwin" and os.path.isfile(launcher) and any(not t.get("codex") for t in targets):
+        try:
+            subprocess.run([launcher, "--refresh-only"], check=True)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            print(f"Claude launcher preparation failed: {exc}", file=sys.stderr)
+            blocked = [t for t in targets if not t.get("codex")]
+            targets = [t for t in targets if t.get("codex")]
+            if not targets:
+                return blocked
     procs = []
     with ThreadPoolExecutor() as ex:
         models = dict(zip([t["sid"] for t in targets], ex.map(lambda t: None if t.get("codex") else session_model(t), targets)))
     for t in targets:
+        if "herdr" in t:
+            result = subprocess.run(["hc", "get", t["herdr"], "--json"], capture_output=True, text=True)
+            pane = json.loads(result.stdout) if result.returncode == 0 else {}
+            label = "codex.session" if t.get("codex") else "claude.session"
+            if (not pane.get("pid") or (pane.get("foreground") or {}).get("pid") != pane["pid"]
+                    or pane.get("labels", {}).get(label) != t["sid"]):
+                print(f"SKIP\t{t['title']}\tpane changed before resume")
+                continue
         cd = f"cd {shlex.quote(t['cwd'])} && "
         model = f"--model {shlex.quote(models[t['sid']])} " if models[t["sid"]] else ""
         if t.get("codex"):
@@ -395,14 +414,15 @@ def apply(targets, herdr):
         live = running_sessions(herdr)
         def up(t):
             if t.get("codex"):
-                fg = json.loads(subprocess.run(["hc", "get", t["herdr"], "--json"], capture_output=True, text=True).stdout).get("foreground") or {}
+                result = subprocess.run(["hc", "get", t["herdr"], "--json"], capture_output=True, text=True)
+                fg = (json.loads(result.stdout).get("foreground") or {}) if result.returncode == 0 else {}
                 return t["sid"] in fg.get("argv", [])
             if "herdr" in t:
                 return any(home == t["herdr"] for _, home in live.get(t["sid"], []))
             return names.get(t["uid"], "").endswith("(claude)")
         failed = [t for t in targets if not up(t)]
         if not failed or time.time() > deadline:
-            return failed
+            return blocked + failed
         time.sleep(1)
 
 

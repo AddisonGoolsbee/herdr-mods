@@ -23,6 +23,8 @@ Codex terminals carry `codex.session` from `~/agent-config/hooks/herdr-codex-lab
 
 ## Automatic
 
+On a Mac with the stable Claude launcher, revive prepares it once before sending any pending Claude resumes. Its 30 second verification starts after preparation, so a slow repair gets time to finish. A preparation failure leaves Claude panes at the shell and still lets Codex sessions resume. Immediately before sending, revive checks that the terminal still has its own shell in front and the same session label.
+
 LaunchAgent `com.adgoolsb.herdr-revive` (template in `~/config/shared/launchd`, log `~/Library/Logs/herdr-revive.log`) runs `resume.py --apply` once at login. Neither it nor the `herdr-boot` cron entry below runs when herdr-core restarts without a login or reboot.
 
 The script only handles terminals on the machine it runs on (addresses without a `machine/` prefix), because it judges liveness from local `sessions/<pid>.json` files and local transcripts. On a dev desktop the `@reboot` crontab entry `~/agent-config/bin/herdr-boot` starts herdr-core and then revives that box's terminals (log `~/.local/state/herdr-boot.log`). To revive a remote machine by hand, run the script there: `ssh <host> python3 -I ~/agent-config/skills/revive/resume.py --apply`.
