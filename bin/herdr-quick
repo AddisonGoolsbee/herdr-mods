@@ -102,7 +102,7 @@ def close_after_turn(address, agent, turn_end):
         return
     while marker.read_text() == turn_end:
         got = subprocess.run([HC, 'get', address, '--json'], capture_output=True, text=True)
-        if got.returncode or json.loads(got.stdout).get('status') not in ('done', 'idle') or kept(address):
+        if got.returncode or json.loads(got.stdout)['status']['state'] not in ('done', 'idle') or kept(address):
             return
         if not shown(address):
             marker.unlink()
