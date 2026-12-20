@@ -50,7 +50,8 @@ for pid in waiting:
         time.sleep(0.05)
 
 # open -n starts the new process while the old one holds the pinned Dock tile, so it gets a second tile
-# the Dock never merges back and records in its recent apps. A Dock restart reattaches it to the pinned one.
+# the Dock never merges back and soon saves in its recent apps. A restarted Dock reattaches it to the pinned one.
+# SIGKILL, because a Dock asked to quit saves that pending recents entry first.
 if waiting:
     dock = plistlib.loads(subprocess.run(['defaults', 'export', 'com.apple.dock', '-'], capture_output=True, check=True).stdout)
     recents = dock.get('recent-apps', [])
@@ -58,4 +59,4 @@ if waiting:
     if kept != recents:
         dock['recent-apps'] = kept
         subprocess.run(['defaults', 'import', 'com.apple.dock', '-'], input=plistlib.dumps(dock), check=True)
-    subprocess.run(['launchctl', 'kickstart', '-k', f'gui/{os.getuid()}/com.apple.Dock.agent'], check=True)
+    subprocess.run(['launchctl', 'kill', 'SIGKILL', f'gui/{os.getuid()}/com.apple.Dock.agent'], check=True)
