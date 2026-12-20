@@ -1,5 +1,5 @@
 import { View, div } from "gpui-kit";
-import { checking, closeOverlay, exec, focused, home, notify, props, run, terminals } from "herdr";
+import { checking, closeOverlay, exec, focused, home, notify, props, run, spaces, terminals } from "herdr";
 
 const TITLES = { claude: "Quick Claude", codex: "Quick Codex" };
 
@@ -7,8 +7,19 @@ export default class Quick extends View {
   init(_props, cx) {
     const overlay = props()?.overlay;
     if (checking()) return;
-    const at = focused()?.terminal;
-    const agent = terminals().find(t => t.address === at)?.program?.key === "codex" ? "codex" : "claude";
+    const here = focused();
+    const at = here?.terminal;
+    const term = terminals().find(t => t.address === at);
+    if (here?.pane === null && term?.name?.startsWith("quick-")) {
+      const local = spaces().filter(s => (s.machine ?? null) === null);
+      const space = local.find(s => s.active) ?? local[0];
+      if (space && !space.active) run("space.select", { id: space.id });
+      run("terminal.keep", { terminal: at });
+      run("overlay.close", { id: "terminal-peek" });
+      closeOverlay(overlay);
+      return;
+    }
+    const agent = term?.program?.key === "codex" ? "codex" : "claude";
     const title = TITLES[agent];
     cx.spawn(async () => {
       const result = await exec(`${home()}/agent-config/bin/herdr-quick`, ["take", agent], { timeout: 60000 })
