@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import plistlib
 import signal
 import socket
 import subprocess
@@ -47,3 +48,14 @@ for pid in waiting:
         if time.monotonic() >= deadline:
             sys.exit(f'herdr-restart: old process {pid} is still running')
         time.sleep(0.05)
+
+# open -n starts the new process while the old one holds the pinned Dock tile, so it gets a second tile
+# the Dock never merges back and records in its recent apps. A Dock restart reattaches it to the pinned one.
+if waiting:
+    dock = plistlib.loads(subprocess.run(['defaults', 'export', 'com.apple.dock', '-'], capture_output=True, check=True).stdout)
+    recents = dock.get('recent-apps', [])
+    kept = [a for a in recents if a.get('tile-data', {}).get('bundle-identifier') != 'dev.herdr.app']
+    if kept != recents:
+        dock['recent-apps'] = kept
+        subprocess.run(['defaults', 'import', 'com.apple.dock', '-'], input=plistlib.dumps(dock), check=True)
+    subprocess.run(['launchctl', 'kickstart', '-k', f'gui/{os.getuid()}/com.apple.Dock.agent'], check=True)
