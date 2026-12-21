@@ -162,7 +162,7 @@ export default class Pane extends View {
     const claude = (shared("claude.meta") ?? {})[p.terminal];
     const titled = Boolean(p.program?.agent || claude);
     const name = titled ? claude?.name || agentTitle(p) || p.program.name
-      : ((p.program?.agent || p.program?.shell) && p.program.name) || command(p.terminal) || p.title || p.program?.name || "shell";
+      : p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || command(p.terminal) || p.title || p.program?.name || "shell";
     const tint = CLAUDE_COLORS[claude?.color] ?? null;
     const pic = icon(p.program, 14, t.dim);
     const st = p.status;
