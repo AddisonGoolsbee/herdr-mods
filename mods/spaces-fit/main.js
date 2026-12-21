@@ -45,6 +45,9 @@ async function both(a, b) {
 
 // What a stored color name looks like on an avatar (the same in every mod
 // that draws space avatars): one strong color per hue, light and dark alike.
+// Each machine's quick agents (Hyper+T), one tab apiece, listed below every machine.
+const QUICK = /(^|\/)spquick$/;
+
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
 
 export default class Spaces extends View {
@@ -353,7 +356,9 @@ export default class Spaces extends View {
 
   // The rows, under a header per machine once one isn't this computer.
   grouped(t, collapsed, stars) {
-    const rows = this.ordered();
+    const all = this.ordered();
+    const rows = all.filter(r => !QUICK.test(r.w.id));
+    const quick = all.filter(r => QUICK.test(r.w.id)).sort((a, b) => (a.w.machine ? 1 : 0) - (b.w.machine ? 1 : 0));
     this.visibleSpaces = [];
     const draw = (r) => {
       this.visibleSpaces.push(r.w.id);
@@ -366,6 +371,13 @@ export default class Spaces extends View {
         || spaces().some(s => (s.machine ?? null) === m && !this.shown.has(s.id));
     };
     const loadingRow = m => h_flex().id(`machine-loading-${m ?? "local"}`).h(20).flex_none().px(3).items_center().text_size(12).text_color(t.dim).child("Loading…");
+    const body = this.machineGroups(t, collapsed, rows, remote, draw, loading, loadingRow);
+    if (!quick.length) return body;
+    const title = w => w.machine ? `${w.name} · ${this.machineName(w.machine)}` : w.name;
+    return [...body, div().h(1).my(2).flex_none().bg(t.border), ...quick.map(r => draw({ ...r, title: title(r.w) }))];
+  }
+
+  machineGroups(t, collapsed, rows, remote, draw, loading, loadingRow) {
     if (!remote.length) return loading(null) && !rows.length ? [loadingRow(null)] : rows.map(draw);
     const machineNames = this.machineOrder([null, ...remote]);
     this.machineList = machineNames;
@@ -506,7 +518,7 @@ export default class Spaces extends View {
       });
   }
 
-  row({ w, i, g, tree }, t, collapsed, starred, copy = false) {
+  row({ w, i, g, tree, title = w.name }, t, collapsed, starred, copy = false) {
     const id = `${copy ? "starred" : "space"}-${w.id}`;
     const selected = w.active && (copy === (w.id === this.starRow) || (copy && !this.visibleSpaces.includes(w.id)));
     const color = (shared("space.colors") ?? {})[w.id] ?? "ansi6";
@@ -514,7 +526,7 @@ export default class Spaces extends View {
     const label = `${starred ? "Unstar" : "Star"} ${w.name}`;
     const stop = (_e, cx) => cx.stop_propagation();
     return v_flex().relative().id(id).px(3).h(copy ? 20 : 22).flex_none().justify_center().rounded(4)
-      .tooltip(copy ? `${w.name} · ${this.machineName(w.machine ?? null)}` : w.name)
+      .tooltip(copy ? `${w.name} · ${this.machineName(w.machine ?? null)}` : title)
       .when(selected && !w.flagged, el => el.bg(t.selected))
       .when(Boolean(w.flagged), el => el.bg(selected ? "#22c55e8c" : "#22c55e59"))
       .when(!selected && !w.flagged, el => el.hover(s => s.bg(t.hover)))
@@ -532,8 +544,8 @@ export default class Spaces extends View {
           .items_center()
           .min_w(0).overflow_hidden()
           .when(Boolean(tree) && !collapsed, el => el.pl(8).child(svg("mods/workspace-chrome/branch.svg").size(10).flex_none().text_color(t.dim)))
-          .child(h_flex().size(16).flex_none().rounded(4).bg(fill).items_center().justify_center().text_size(10).font_bold().text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?"))
-          .child(div().min_w(0).whitespace_nowrap().overflow_hidden().text_color(t.foreground).child(w.name))
+          .child(h_flex().size(16).flex_none().rounded(4).bg(fill).items_center().justify_center().text_size(10).font_bold().text_color("#ffffff").child([...title][0]?.toUpperCase() ?? "?"))
+          .child(div().min_w(0).whitespace_nowrap().overflow_hidden().text_color(t.foreground).child(title))
           .when(!collapsed || starred || this.hovered === id, el => el.child(h_flex().id(`${id}-star`).w(16).h(20).flex_none().items_center().justify_center().rounded(3).cursor_pointer()
             .text_size(14).text_color(starred ? t.accent : t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
             .role("button").accessibility_label(label).tooltip(label)

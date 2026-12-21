@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 import time
@@ -15,6 +16,7 @@ STATE = HOME / '.local/state/herdr-quick'
 AGENTS = ('claude', 'codex')
 TITLES = {'claude': 'Quick Claude', 'codex': 'Quick Codex'}
 QUIT = {'claude': '/exit', 'codex': '/quit'}
+SPACE = 'spquick'
 INSTRUCTIONS = ('This is a quick task. Treat the first user message as the assignment. The user may close the view while you work. '
                 'Complete the task in one turn when possible. If you cannot complete it, start your final response with FAILED: '
                 'and a short reason. This quick terminal closes once your turn ends with no background work left and the user is not looking at it.')
@@ -88,7 +90,48 @@ def ui(*args):
 
 
 def kept(address):
-    return any(t['terminal'] == address for s in ui('ls')['spaces'] for tab in s['tabs'] for t in tab['terminals'])
+    return any(t['terminal'] == address for s in ui('ls')['spaces'] if s['id'] != SPACE for tab in s['tabs'] for t in tab['terminals'])
+
+
+def core(method, **params):
+    messages = [{'jsonrpc': '2.0', 'id': i, 'method': m, 'params': p} for i, (m, p) in enumerate([('hello', {}), (method, params)], 1)]
+    with subprocess.Popen([HC, 'connect'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as conn:
+        try:
+            for message in messages:
+                conn.stdin.write(json.dumps(message) + '\n')
+                conn.stdin.flush()
+                reply = next(r for r in map(json.loads, conn.stdout) if r.get('id') == message['id'])
+                if 'error' in reply:
+                    raise ValueError(f"{method}: {reply['error']}")
+            return reply['result']
+        finally:
+            conn.stdin.close()
+
+
+def holds(node, address):
+    if node['type'] == 'block':
+        return node['content'].get('terminal') == address
+    return any(holds(child, address) for child in node['children'])
+
+
+def keep(address, target):
+    for attempt in range(3):
+        doc = core('doc.get', name='herdr-app')
+        spaces = doc['value']['spaces']
+        quick = next(s for s in spaces if s['id'] == SPACE)
+        tab = next(t for t in quick['tabs'] if holds(t['root'], address))
+        quick['tabs'].remove(tab)
+        if not quick['tabs']:
+            spaces.remove(quick)
+        next(s for s in spaces if s['id'] == target)['tabs'].append(tab)
+        try:
+            core('doc.set', name='herdr-app', value=doc['value'], version=doc['version'])
+            break
+        except ValueError:
+            if attempt == 2:
+                raise
+    hc('label', address, f'herdr.space={target}', f"herdr.tab={tab['id']}")
+    return tab['id']
 
 
 def shown(address):
@@ -148,8 +191,11 @@ def launch(agent):
 cmd, args = (sys.argv[1:2] or [''])[0], sys.argv[2:]
 if cmd == 'take' and args and args[0] in AGENTS:
     address = reserve(args[0])
+    hc('label', address, f'herdr.space={SPACE}', f'herdr.tab=tb{secrets.token_hex(16)}')
     wait_ready(address, args[0])
     print(address)
+elif cmd == 'keep' and len(args) == 2:
+    print(keep(*args))
 elif cmd == 'spare':
     reserve(None)
 elif cmd == 'launch' and args and args[0] in AGENTS:
@@ -164,4 +210,4 @@ elif cmd == 'claude-stop':
 elif cmd == 'close-after-turn':
     close_after_turn(*args)
 else:
-    sys.exit('usage: herdr-quick take claude|codex | spare | launch claude|codex | codex-notify <event> | claude-stop')
+    sys.exit('usage: herdr-quick take claude|codex | keep <terminal> <space> | spare | launch claude|codex | codex-notify <event> | claude-stop')
