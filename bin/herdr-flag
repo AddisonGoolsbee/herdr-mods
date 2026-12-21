@@ -51,9 +51,17 @@ def notify_laptops(term, command):
         raise RuntimeError(f'No laptop Herdr window accepted {command}')
 
 
+def no_pane(call):
+    # A terminal in no pane, such as an hcron run the panels only peek, has nothing to tint.
+    try:
+        return json.loads(call.stdout) == {'error': 'no such pane'}
+    except ValueError:
+        return False
+
+
 def notify_local(term, command):
     config = Path.home() / '.config'
-    sent = False
+    sent = absent = False
     for home in [config / 'herdr-app', *sorted(config.glob('herdr-app-*'))]:
         if not home.is_dir():
             continue
@@ -69,13 +77,15 @@ def notify_local(term, command):
             steps = [(window, command, {'terminal': term}) for window in windows]
         for window, name, args in steps:
             call = subprocess.run(['herdr-app', '--window', window, 'do', name, json.dumps(args)], env=env, capture_output=True, text=True)
-            if call.returncode:
+            if not call.returncode:
+                sent = True
+            elif no_pane(call):
+                absent = True
+            else:
                 print(call.stderr or call.stdout, file=sys.stderr)
                 if command == 'unflag':
                     raise RuntimeError(f'Herdr window {window} refused {name}; the pane may still be flagged')
-            else:
-                sent = True
-    if not sent:
+    if not (sent or absent):
         raise RuntimeError(f'No Herdr window accepted {command}')
 
 
