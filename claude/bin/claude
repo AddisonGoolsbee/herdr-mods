@@ -1,19 +1,42 @@
 #!/bin/sh
-# In Herdr terminals, runs Claude Code through osc8-underline: Herdr doesn't underline OSC 8 links itself.
+# Runs Claude Code from a private copy of each version. An upgrade deletes the installed binary, and a running
+# process whose binary is gone makes macOS deny ~/Documents to every Herdr pane (herdr-core issue 508).
+# In Herdr terminals it goes through osc8-underline: Herdr doesn't underline OSC 8 links itself.
+set -e
 dir=$(cd "$(dirname "$0")" && pwd)
-real=
+installed=
 IFS=:
 for d in $PATH; do
   if [ "$d" != "$dir" ] && [ -x "$d/claude" ]; then
-    real=$d/claude
+    installed=$(realpath "$d/claude")
     break
   fi
 done
 unset IFS
-if [ -z "$real" ]; then
+if [ -z "$installed" ]; then
   echo "claude: not found on PATH outside $dir" >&2
   exit 127
 fi
+
+versions=$HOME/.local/share/claude-copies
+version=$(basename "$(dirname "$installed")")
+real=$versions/$version/claude
+if [ ! -x "$real" ]; then
+  mkdir -p "$versions"
+  tmp=$(mktemp -d "$versions/.new.XXXXXX")
+  cp -c "$installed" "$tmp/claude"
+  mkdir -p "$versions/$version"
+  mv -f "$tmp/claude" "$real"
+  rmdir "$tmp"
+  for old in "$versions"/*/claude; do
+    if [ "$old" != "$real" ] && ! /usr/sbin/lsof -t "$old" >/dev/null 2>&1; then
+      rm -f "$old"
+      rmdir "$(dirname "$old")"
+    fi
+  done
+fi
+[ "$1" = --refresh-only ] && exit 0
+
 if [ -n "$HC_TERMINAL_ID" ] && [ -t 0 ] && [ -t 1 ] && [ -x "$dir/osc8-underline" ] && [ -x /usr/bin/python3 ]; then
   exec "$dir/osc8-underline" "$real" "$@"
 fi
