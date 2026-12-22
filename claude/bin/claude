@@ -1,6 +1,5 @@
 #!/bin/sh
-# Runs Claude Code from a private copy of each version. An upgrade deletes the installed binary, and a running
-# process whose binary is gone makes macOS deny ~/Documents to every Herdr pane (herdr-core issue 508).
+# Runs Claude Code from a private copy of each version (see private-copy).
 # In Herdr terminals it goes through osc8-underline: Herdr doesn't underline OSC 8 links itself.
 set -e
 dir=$(cd "$(dirname "$0")" && pwd)
@@ -18,23 +17,8 @@ if [ -z "$installed" ]; then
   exit 127
 fi
 
-versions=$HOME/.local/share/claude-copies
-version=$(basename "$(dirname "$installed")")
-real=$versions/$version/claude
-if [ ! -x "$real" ]; then
-  mkdir -p "$versions"
-  tmp=$(mktemp -d "$versions/.new.XXXXXX")
-  cp -c "$installed" "$tmp/claude"
-  mkdir -p "$versions/$version"
-  mv -f "$tmp/claude" "$real"
-  rmdir "$tmp"
-  for old in "$versions"/*/claude; do
-    if [ "$old" != "$real" ] && ! /usr/sbin/lsof -t "$old" >/dev/null 2>&1; then
-      rm -f "$old"
-      rmdir "$(dirname "$old")"
-    fi
-  done
-fi
+source=$(dirname "$installed")
+real=$("$HOME/config/personal/bin/private-copy" claude "$(basename "$source")" "$source")/claude
 [ "$1" = --refresh-only ] && exit 0
 
 if [ -n "$HC_TERMINAL_ID" ] && [ -t 0 ] && [ -t 1 ] && [ -x "$dir/osc8-underline" ] && [ -x /usr/bin/python3 ]; then

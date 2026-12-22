@@ -26,12 +26,14 @@ def codex_trigger(path, turn_id):
     return None
 
 
-FLAG = '\u200b\u200b'
-DIM = '\u200c\u200c'
+FLAG = '\u2800\u2800'
+DIM = '\u2800 \u2800'
 
 
 def markers(message):
-    tail = message[len(message.rstrip('\u200b\u200c')):]
+    if not message.endswith('\u2800'):
+        return False, False
+    tail = message[len(message.rstrip('\u2800 ')):]
     return FLAG in tail, DIM in tail and FLAG not in tail
 
 
