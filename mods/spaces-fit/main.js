@@ -365,6 +365,7 @@ export default class Spaces extends View {
       return this.row(r, t, collapsed, stars.has(r.w.id));
     };
     const remote = [...new Set([...this.machines.map(m => m.name), ...[...rows.map(r => r.w.machine).filter(Boolean), ...Object.keys(this.reconnecting)].sort()])];
+    this.hasMachineHeaders = remote.length > 0;
     const loading = m => {
       const layout = machines().find(k => k.name === m)?.layout;
       return layout === "loading" || (!layout && this.machines.some(k => k.name === m && k.state === "connected"))
@@ -588,7 +589,7 @@ export default class Spaces extends View {
         .when(starred.length > 0, el => el
           .child(div().h(16).flex_none().px(3).text_size(11).font_semibold().text_color(t.muted).child("Starred"))
           .children(starred.map((w, i) => this.row({ w, i }, t, collapsed, true, true)))
-          .child(div().h(1).flex_none().bg(t.border)))
+          .child(div().h(1).flex_none().map(line => this.hasMachineHeaders ? line.bg(t.border) : line.my(5).bg(t.muted))))
         .children(groups));
   }
 }
