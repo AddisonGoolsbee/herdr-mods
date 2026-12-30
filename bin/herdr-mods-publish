@@ -6,7 +6,7 @@ set -euo pipefail
 shared=$HOME/config/shared
 personal=$HOME/config/personal
 repo=$HOME/Documents/coding/herdr-mods
-skills=(revive pause separate name-claudes cspawn)
+skills=(revive pause separate name-claudes cspawn pin)
 [[ -d $repo/.git ]] || git clone -q git@github.com:AddisonGoolsbee/herdr-mods.git "$repo"
 cd "$repo"
 git pull -q --ff-only
