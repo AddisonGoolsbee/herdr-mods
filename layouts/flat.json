@@ -104,6 +104,12 @@
                     "height": 20,
                     "position": "top"
                   },
+                  "strip": {
+                    "content": {
+                      "mod": "pins"
+                    },
+                    "min_height": 480
+                  },
                   "background": "background",
                   "border": {
                     "width": 1,

@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""Pin text or links to the top of a Herdr pane. The pins mod draws the terminal's `pins` label."""
+import argparse
+import json
+import os
+import subprocess
+import sys
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--terminal', default=os.environ.get('HC_TERMINAL_ID'), help='defaults to this pane')
+modes = parser.add_subparsers(dest='mode', required=True)
+modes.add_parser('add', help='pin Markdown text or a link, newest on top').add_argument('text')
+modes.add_parser('list', help='print the pins, numbered from the top')
+modes.add_parser('rm', help='unpin by number').add_argument('number', type=int)
+modes.add_parser('clear', help='unpin everything')
+a = parser.parse_args()
+if not a.terminal:
+    parser.error('not in a Herdr pane, pass --terminal')
+
+
+def hc(*args):
+    call = subprocess.run(['hc', *args], capture_output=True, text=True)
+    if call.returncode:
+        sys.exit(f'herdr-pin: {call.stderr.strip()}')
+    return call.stdout
+
+
+label = json.loads(hc('get', a.terminal, '--json'))['labels'].get('pins')
+pins = json.loads(label) if label else []
+if a.mode == 'add':
+    text = a.text.strip()
+    if not text:
+        parser.error('nothing to pin')
+    pins = [text, *(p for p in pins if p != text)]
+elif a.mode == 'rm':
+    if not 1 <= a.number <= len(pins):
+        sys.exit(f'herdr-pin: no pin {a.number}, there are {len(pins)}')
+    del pins[a.number - 1]
+elif a.mode == 'clear':
+    pins = []
+if a.mode != 'list':
+    hc('label', a.terminal, 'pins=' + (json.dumps(pins, ensure_ascii=False) if pins else ''))
+for i, text in enumerate(pins, 1):
+    print(f'{i}. {text}')
